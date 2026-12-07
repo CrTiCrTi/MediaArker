@@ -116,6 +116,38 @@ async function executePlan() {
   }
 }
 
+function applyCompanionPreset(preset: 'main_only' | 'jellyfin_best' | 'keep_all') {
+  for (const d of protectedDirs.value) {
+    if (preset === 'main_only') {
+      ws.protectedDirActions[d.path] = 'skip'
+    } else if (preset === 'keep_all') {
+      ws.protectedDirActions[d.path] = 'keep'
+    } else {
+      if (/^(sps?|bonus|menus?|ncop.*|nced.*|pv.*|cm.*|trailers?)$/i.test(d.name)) {
+        ws.protectedDirActions[d.path] = 'extras'
+      } else if (/^(cds?|scans?|booklets?|ost|bdmv)$/i.test(d.name)) {
+        ws.protectedDirActions[d.path] = 'skip'
+      } else {
+        ws.protectedDirActions[d.path] = 'keep'
+      }
+    }
+  }
+  for (const ev of extraVideos.value) {
+    ws.extraVideoActions[ev.path] = preset === 'jellyfin_best' ? 'extras' : 'ignore'
+  }
+  for (const a of attachments.value) {
+    if (preset === 'keep_all') {
+      ws.attachmentActions[a.path] = 'keep'
+    } else if (preset === 'main_only') {
+      ws.attachmentActions[a.path] = 'skip'
+    } else {
+      ws.attachmentActions[a.path] = /^(\.ds_store|thumbs\.db|desktop\.ini)$/i.test(a.name)
+        ? 'skip'
+        : 'keep'
+    }
+  }
+}
+
 function actionLabel(act: string): string {
   const map: Record<string, string> = {
     rename: '重命名',
@@ -407,22 +439,53 @@ function actionLabel(act: string): string {
 
       <!-- Protected BD Dirs, Extra Videos & Companion Attachments Controls -->
       <div v-if="protectedDirs.length || extraVideos.length || attachments.length" class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <!-- Unified Quick Presets for All Companion Folders & Files -->
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
+          <span class="text-xs font-semibold text-slate-700 dark:text-slate-200">
+            附带目录 / 花絮 / 伴随文件快捷策略（共 {{ protectedDirs.length + extraVideos.length + attachments.length }} 项）：
+          </span>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              class="rounded-md bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-950"
+              @click="applyCompanionPreset('jellyfin_best')"
+            >
+              Jellyfin 推荐（SPs→Extras，跳过 CDs/Scans）
+            </button>
+            <button
+              class="rounded-md bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950"
+              @click="applyCompanionPreset('main_only')"
+            >
+              只要正片和字幕（全部附带跳过）
+            </button>
+            <button
+              class="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              @click="applyCompanionPreset('keep_all')"
+            >
+              全部原样随行
+            </button>
+          </div>
+        </div>
+
         <div v-if="protectedDirs.length" class="space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
               <ShieldCheck class="h-4 w-4" />
-              BD 附带目录处理（避免干扰 Jellyfin 剧集识别）：
+              BD 附带目录（{{ protectedDirs.length }} 个）：
             </span>
-            <button
-              class="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-              @click="
-                protectedDirs.forEach((d) => {
-                  if (/^(cds?|scans?|booklets?|ost)$/i.test(d.name)) ws.protectedDirActions[d.path] = 'skip'
-                })
-              "
-            >
-              一键跳过 CDs / Scans
-            </button>
+            <div class="flex gap-1.5">
+              <button
+                class="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                @click="protectedDirs.forEach((d) => (ws.protectedDirActions[d.path] = 'keep'))"
+              >
+                目录全部随行
+              </button>
+              <button
+                class="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                @click="protectedDirs.forEach((d) => (ws.protectedDirActions[d.path] = 'skip'))"
+              >
+                目录全部跳过
+              </button>
+            </div>
           </div>
           <div class="space-y-1.5">
             <div
