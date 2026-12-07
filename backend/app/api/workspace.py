@@ -251,11 +251,19 @@ async def preview_workspace(payload: PreviewRequest, request: Request) -> Execut
         for v in main_videos
     ]
 
+    if payload.target_base_dir:
+        try:
+            assert_path_allowed(payload.target_base_dir)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     return build_rename_plan(
         scan_result=scan,
         parsed_videos=parsed,
         metadata=payload.metadata,
         config=cfg,
+        mode=payload.mode,
+        target_base_dir=payload.target_base_dir,
         profile_name=payload.profile_name,
         rename_root_folder=payload.rename_root_folder,
         keep_in_current_folder=payload.keep_in_current_folder,

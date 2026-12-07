@@ -1,16 +1,37 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
-from app.core.migrator.executor import BatchExecutionResult, execute_rename_plan
+from app.core.migrator.executor import BatchExecutionResult
+from app.core.migrator.job_manager import JobManager
 from app.core.path_utils import assert_path_allowed
 from app.models.schemas import ExecuteJobRequest, TaskBatchDetail, TaskBatchSummary, TaskItemRecord
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
 
 
-@router.post("/execute", response_model=BatchExecutionResult)
-async def execute_job(payload: ExecuteJobRequest, request: Request) -> BatchExecutionResult:
+def _get_job_manager(request: Request) -> JobManager:
+    return request.app.state.job_manager
+
+
+@router.get("/stream")
+async def stream_jobs(request: Request) -> StreamingResponse:
+    """SSE stream broadcasting real-time transfer progress, speed (MB/s), ETA, and job state."""
+    jm = _get_job_manager(request)
+    return StreamingResponse(
+        jm.subscribe(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/execute")
+async def execute_job(payload: ExecuteJobRequest, request: Request) -> dict:
     plan = payload.plan
     if not plan.can_execute:
         raise HTTPException(status_code=400, detail="Execution plan has blocking conflicts.")
@@ -21,16 +42,46 @@ async def execute_job(payload: ExecuteJobRequest, request: Request) -> BatchExec
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
-    cfg = request.app.state.config_manager.get()
-    backup_root = request.app.state.config_manager.config_dir / "undo_backups"
-    db = request.app.state.db
-    return await execute_rename_plan(
-        plan,
-        db,
-        clean_empty_source_dirs=cfg.migration.clean_empty_source_dirs,
-        backup_root=backup_root,
-        keep_undo_backups_batches=cfg.subtitle.keep_undo_backups_batches,
-    )
+    jm = _get_job_manager(request)
+    batch_id = await jm.submit(plan)
+
+    if payload.async_mode:
+        return {
+            "batch_id": batch_id,
+            "status": "pending",
+            "completed_files": 0,
+            "total_files": plan.total_files,
+            "errors": [],
+            "warnings": [],
+        }
+
+    result: BatchExecutionResult = await jm.wait_for_batch(batch_id)
+    return result.model_dump(mode="json")
+
+
+@router.post("/{batch_id}/cancel")
+async def cancel_job(batch_id: str, request: Request) -> dict:
+    jm = _get_job_manager(request)
+    cancelled = await jm.cancel(batch_id)
+    if not cancelled:
+        raise HTTPException(status_code=404, detail=f"Active job not found: {batch_id}")
+    return {"batch_id": batch_id, "status": "cancelling"}
+
+
+@router.post("/{batch_id}/retry")
+async def retry_job(batch_id: str, request: Request, async_mode: bool = False) -> dict:
+    jm = _get_job_manager(request)
+    try:
+        await jm.retry(batch_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if async_mode:
+        return {"batch_id": batch_id, "status": "pending"}
+    result = await jm.wait_for_batch(batch_id)
+    return result.model_dump(mode="json")
 
 
 @router.get("", response_model=list[TaskBatchSummary])

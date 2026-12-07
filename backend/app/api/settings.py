@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from app.config import SECRET_MASK, AppConfig, ConfigManager
+from app.core.jellyfin import JellyfinClient
 from app.core.metadata.bangumi import BangumiClient
 from app.core.metadata.tmdb import TmdbClient
 from app.models.schemas import TestConnectionRequest
@@ -38,6 +39,11 @@ async def test_connection(payload: TestConnectionRequest, request: Request) -> d
     if payload.bangumi_token is not None and payload.bangumi_token != SECRET_MASK:
         bgm_token = payload.bangumi_token
 
+    jf_url = cfg.jellyfin.url if payload.jellyfin_url is None else payload.jellyfin_url
+    jf_key = cfg.jellyfin.api_key
+    if payload.jellyfin_api_key is not None and payload.jellyfin_api_key != SECRET_MASK:
+        jf_key = payload.jellyfin_api_key
+
     results: dict[str, dict] = {}
     if payload.target in ("all", "tmdb"):
         client = TmdbClient(
@@ -55,5 +61,9 @@ async def test_connection(payload: TestConnectionRequest, request: Request) -> d
             timeout=cfg.network.timeout,
         )
         results["bangumi"] = await client.test_connection()
+
+    if payload.target in ("all", "jellyfin"):
+        jf = JellyfinClient(url=jf_url, api_key=jf_key)
+        results["jellyfin"] = await jf.test_connection()
 
     return {"results": results}

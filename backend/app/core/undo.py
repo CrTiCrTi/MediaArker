@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.core.migrator.executor import two_phase_rename_batch
+from app.core.migrator.executor import safe_transfer_file, two_phase_rename_batch
 from app.core.path_utils import (
     is_case_only_rename,
     normalize_case_key,
@@ -30,6 +30,8 @@ class UndoConflict(BaseModel):
 class UndoPreview(BaseModel):
     batch_id: str
     status: str
+    mode: str = "rename"
+    involves_cross_disk_move: bool = False
     can_undo: bool
     items_to_restore: int
     conflicts: list[UndoConflict] = Field(default_factory=list)
@@ -48,7 +50,12 @@ async def preview_undo(
     *,
     backup_root: Path | None = None,
 ) -> UndoPreview:
-    """Preview reverse operations for a batch and check for missing targets or occupied restore paths."""
+    """
+    Preview reverse operations for a batch across all modes:
+      - rename / rename_dir / transcode_subtitle
+      - safe_move (reverse Safe Move)
+      - copy / hardlink (verifies original source file still exists with matching size!)
+    """
     effective_backup_root = backup_root or (db.db_path.parent / "undo_backups")
     async with db.connection() as conn:
         cursor = await conn.execute(
@@ -61,7 +68,7 @@ async def preview_undo(
 
         item_cursor = await conn.execute(
             """
-            SELECT id, item_type, action, src_path, dst_path, status, seq_order
+            SELECT id, item_type, action, src_path, dst_path, file_size, status, seq_order
             FROM task_items
             WHERE batch_id = ? AND status = 'completed'
             ORDER BY seq_order DESC
@@ -80,6 +87,7 @@ async def preview_undo(
         return UndoPreview(
             batch_id=batch_id,
             status=batch["status"],
+            mode=batch["mode"],
             can_undo=False,
             items_to_restore=0,
             conflicts=[
@@ -93,13 +101,14 @@ async def preview_undo(
             ],
         )
 
-    rename_rows = [r for r in rows if r["action"] == "rename"]
+    rename_rows = [r for r in rows if r["action"] in ("rename", "safe_move")]
     current_keys = {normalize_case_key(r["dst_path"]) for r in rename_rows}
     conflicts: list[UndoConflict] = []
+    has_safe_move = any(r["action"] == "safe_move" for r in rows)
 
     for r in rows:
         action = r["action"]
-        if action in ("rename", "rename_dir"):
+        if action in ("rename", "rename_dir", "safe_move"):
             curr = Path(r["dst_path"])
             orig = Path(r["src_path"])
             if not safe_exists(curr):
@@ -128,6 +137,35 @@ async def preview_undo(
                         reason=f"原路径已被外部文件占用：{r['src_path']}",
                     )
                 )
+        elif action in ("copy", "hardlink"):
+            # For batch-level copy/hardlink (not temp extracted external subtitle), protect data if source was deleted!
+            if batch["mode"] in ("copy", "hardlink"):
+                src_p = Path(r["src_path"])
+                if not safe_exists(src_p):
+                    conflicts.append(
+                        UndoConflict(
+                            item_id=r["id"],
+                            action=action,
+                            current_path=r["dst_path"],
+                            restore_path=r["src_path"],
+                            reason=f"源文件已被删除，为保护数据拒绝删除副本：{r['src_path']}",
+                        )
+                    )
+                else:
+                    try:
+                        actual_sz = os.path.getsize(to_os_path(src_p))
+                        if r["file_size"] and actual_sz != r["file_size"]:
+                            conflicts.append(
+                                UndoConflict(
+                                    item_id=r["id"],
+                                    action=action,
+                                    current_path=r["dst_path"],
+                                    restore_path=r["src_path"],
+                                    reason=f"源文件大小已变化，拒绝删除副本：{r['src_path']}",
+                                )
+                            )
+                    except OSError:
+                        pass
         elif action == "transcode_subtitle":
             if not safe_exists(r["dst_path"]):
                 conflicts.append(
@@ -153,6 +191,8 @@ async def preview_undo(
     return UndoPreview(
         batch_id=batch_id,
         status=batch["status"],
+        mode=batch["mode"],
+        involves_cross_disk_move=has_safe_move,
         can_undo=len(conflicts) == 0 and len(rows) > 0,
         items_to_restore=len(rows),
         conflicts=conflicts,
@@ -164,10 +204,14 @@ async def execute_undo(
     db: Database,
     *,
     backup_root: Path | None = None,
+    verify_mode: Literal["size", "fast_hash", "full_hash"] = "size",
+    force_cross_fs: bool = False,
 ) -> UndoResult:
     """
-    Execute one-click Undo for a completed batch, restoring files, directory casing,
-    and original pre-transcode subtitle bytes 100%.
+    Execute one-click Undo across all operation modes:
+      - rename: reverse two-phase rename + restore original subtitle bytes
+      - safe_move: reverse Safe Move state machine back to src_path + restore subtitle bytes
+      - copy / hardlink: delete created copies/hardlinks after verifying source integrity
     """
     effective_backup_root = backup_root or (db.db_path.parent / "undo_backups")
     preview = await preview_undo(batch_id, db, backup_root=effective_backup_root)
@@ -200,7 +244,8 @@ async def execute_undo(
 
     rmdir_rows = [r for r in rows if r["action"] == "rmdir"]
     file_rename_rows = [r for r in rows if r["action"] == "rename"]
-    copy_rows = [r for r in rows if r["action"] == "copy"]
+    safe_move_rows = [r for r in rows if r["action"] == "safe_move"]
+    copy_or_hl_rows = [r for r in rows if r["action"] in ("copy", "hardlink")]
     transcode_only_rows = [r for r in rows if r["action"] == "transcode_subtitle"]
     mkdir_rows = [r for r in rows if r["action"] == "mkdir"]
     dir_rename_rows = [r for r in rows if r["action"] == "rename_dir"]
@@ -228,7 +273,7 @@ async def execute_undo(
             two_phase_rename_batch([(Path(r["dst_path"]), orig_p)])
             restored += 1
 
-        # 3. Reverse file renames via two_phase_rename_batch and restore any subtitle raw bytes
+        # 3a. Reverse in-place file renames via two_phase_rename_batch
         if file_rename_rows:
             for r in file_rename_rows:
                 safe_mkdir(Path(r["src_path"]).parent, parents=True, exist_ok=True)
@@ -244,7 +289,25 @@ async def execute_undo(
                         Path(to_os_path(r["src_path"])).write_bytes(raw_orig)
             restored += len(file_rename_rows)
 
-        # 3b. Restore transcode-only subtitles from raw byte backups
+        # 3b. Reverse safe_move via Safe Move state machine back to original src_path
+        for r in safe_move_rows:
+            orig_p = Path(r["src_path"])
+            safe_mkdir(orig_p.parent, parents=True, exist_ok=True)
+            safe_transfer_file(
+                r["dst_path"],
+                orig_p,
+                mode="safe_move",
+                verify_mode=verify_mode,
+                force_cross_fs=force_cross_fs,
+            )
+            if r["id"] in backups:
+                bak_path = effective_backup_root / backups[r["id"]]
+                if safe_exists(bak_path):
+                    raw_orig = Path(to_os_path(bak_path)).read_bytes()
+                    Path(to_os_path(orig_p)).write_bytes(raw_orig)
+            restored += 1
+
+        # 3c. Restore transcode-only subtitles from raw byte backups
         for r in transcode_only_rows:
             if r["id"] in backups:
                 bak_path = effective_backup_root / backups[r["id"]]
@@ -253,8 +316,8 @@ async def execute_undo(
                     Path(to_os_path(r["src_path"])).write_bytes(raw_orig)
             restored += 1
 
-        # 3c. Remove copied imported subtitles
-        for r in copy_rows:
+        # 3d. Delete copies / hardlinks (source verified intact in preview_undo)
+        for r in copy_or_hl_rows:
             dst_p = Path(r["dst_path"])
             if safe_exists(dst_p):
                 os.remove(to_os_path(dst_p))

@@ -8,9 +8,15 @@ from pydantic import BaseModel, Field
 
 from app.config import AppConfig
 from app.core.metadata.base import MediaMetadata
+from app.core.migrator.merger import (
+    check_merge_eligibility,
+    expand_protected_dir_files,
+    get_destination_free_bytes,
+)
 from app.core.parser import ParsedMediaItem
 from app.core.path_utils import (
     is_case_only_rename,
+    is_same_filesystem,
     normalize_case_key,
     safe_exists,
     to_display_path,
@@ -45,7 +51,15 @@ class PlanIssue(BaseModel):
 class PlanOperation(BaseModel):
     op_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
     item_type: Literal["video", "subtitle", "protected_dir_file", "attachment", "dir"]
-    action: Literal["rename", "rename_dir", "copy", "transcode_subtitle", "safe_move", "hardlink", "keep"]
+    action: Literal[
+        "rename",
+        "rename_dir",
+        "copy",
+        "transcode_subtitle",
+        "safe_move",
+        "hardlink",
+        "keep",
+    ]
     src_path: str
     dst_path: str
     src_rel: str = ""
@@ -65,6 +79,8 @@ class ExecutionPlan(BaseModel):
     source_root: str
     target_root: str
     summary_title: str = ""
+    merged_existing_show: bool = False
+    target_free_bytes: int | None = None
     operations: list[PlanOperation] = Field(default_factory=list)
     issues: list[PlanIssue] = Field(default_factory=list)
     can_execute: bool = True
@@ -73,10 +89,6 @@ class ExecutionPlan(BaseModel):
 
 
 def _find_case_different_existing_dir(target_dir: Path) -> Path | None:
-    """
-    On case-insensitive filesystems, if target_dir exists on disk with different
-    casing (e.g. 'season 1' vs 'Season 1'), return the actual on-disk path.
-    """
     parent = target_dir.parent
     if not safe_exists(parent):
         return None
@@ -98,6 +110,8 @@ def build_rename_plan(
     parsed_videos: list[ParsedMediaItem],
     metadata: MediaMetadata,
     config: AppConfig,
+    mode: Literal["rename", "safe_move", "copy", "hardlink"] = "rename",
+    target_base_dir: str | None = None,
     profile_name: str | None = None,
     rename_root_folder: bool = True,
     keep_in_current_folder: bool = False,
@@ -108,8 +122,13 @@ def build_rename_plan(
     extra_video_actions: dict[str, Literal["ignore", "extras", "specials"]] | None = None,
 ) -> ExecutionPlan:
     """
-    Generate an immutable Dry Run ExecutionPlan for local in-place renaming,
-    performing full conflict, truncation, subtitle alignment/transcoding, and case-rename prechecks.
+    Generate an immutable Dry Run ExecutionPlan supporting all 4 modes:
+      - rename (in-place)
+      - safe_move (atomic same-FS or 5-stage cross-FS streaming + verify + delete source)
+      - copy (stream copy + verify)
+      - hardlink (same-FS only)
+    Includes multi-season smart merge, BD protected directory handling, subtitle alignment,
+    220-byte cooperative truncation, conflict detection, and free-space checks.
     """
     profile = config.renamer.get_profile(profile_name)
     forbidden_mode = config.renamer.forbidden_char_mode
@@ -119,33 +138,73 @@ def build_rename_plan(
 
     source_root = Path(scan_result.root_dir).resolve()
     media_type = metadata.media_type
+    issues: list[PlanIssue] = []
 
-    # Determine target show/movie root directory
-    if keep_in_current_folder or not rename_root_folder:
+    folder_tmpl = (
+        profile.tv_folder_template if media_type == "tv" else profile.movie_folder_template
+    )
+    rendered_folder_name = render_template(
+        folder_tmpl,
+        {
+            "title": metadata.title,
+            "original_title": metadata.original_title,
+            "year": metadata.year,
+        },
+        forbidden_char_mode=forbidden_mode,
+        normalize_brackets=normalize_brackets,
+        custom_rules=custom_rules,
+    ) or source_root.name
+
+    is_transfer_mode = mode in ("safe_move", "copy", "hardlink")
+    if is_transfer_mode:
+        if not target_base_dir:
+            issues.append(
+                PlanIssue(
+                    level="error",
+                    code="MISSING_TARGET_DIR",
+                    message="迁移/复制/硬链接模式必须指定目标归档目录",
+                )
+            )
+            target_root = source_root.parent / rendered_folder_name
+        else:
+            target_root = Path(target_base_dir).expanduser().resolve() / rendered_folder_name
+    elif keep_in_current_folder or not rename_root_folder:
         target_root = source_root
     else:
-        folder_tmpl = (
-            profile.tv_folder_template if media_type == "tv" else profile.movie_folder_template
-        )
-        folder_name = render_template(
-            folder_tmpl,
-            {
-                "title": metadata.title,
-                "original_title": metadata.original_title,
-                "year": metadata.year,
-            },
-            forbidden_char_mode=forbidden_mode,
-            normalize_brackets=normalize_brackets,
-            custom_rules=custom_rules,
-        )
-        target_root = source_root.parent / (folder_name or source_root.name)
+        target_root = source_root.parent / rendered_folder_name
 
-    override_map = {
-        normalize_case_key(o.src_path): o for o in (item_overrides or [])
-    }
+    merged_existing_show = False
+    if normalize_case_key(target_root) != normalize_case_key(source_root):
+        is_merging, merge_err = check_merge_eligibility(
+            target_root,
+            merge_existing_show_folder=config.migration.merge_existing_show_folder,
+        )
+        merged_existing_show = is_merging
+        if merge_err:
+            issues.append(
+                PlanIssue(
+                    level="error",
+                    code="MERGE_DISABLED_CONFLICT",
+                    message=merge_err,
+                    dst_path=to_display_path(target_root),
+                )
+            )
+
+    if mode == "hardlink" and target_base_dir:
+        if not is_same_filesystem(source_root, Path(target_base_dir).expanduser().resolve()):
+            issues.append(
+                PlanIssue(
+                    level="error",
+                    code="CROSS_FS_HARDLINK",
+                    message="硬链接仅支持同一文件系统/盘符，请改用安全移动或复制模式",
+                    src_path=to_display_path(source_root),
+                    dst_path=to_display_path(target_root),
+                )
+            )
+
+    override_map = {normalize_case_key(o.src_path): o for o in (item_overrides or [])}
     entry_by_path = {normalize_case_key(e.path): e for e in scan_result.entries}
 
-    # Resolve subtitle bindings (auto-match same-dir subtitles if caller didn't supply explicit bindings)
     resolved_subs = (
         subtitle_bindings
         if subtitle_bindings is not None
@@ -167,7 +226,6 @@ def build_rename_plan(
             unmatched_subs.append(sb)
 
     operations: list[PlanOperation] = []
-    issues: list[PlanIssue] = []
     dir_case_renames: dict[str, PlanOperation] = {}
 
     for u_sub in unmatched_subs:
@@ -181,6 +239,8 @@ def build_rename_plan(
         )
 
     def _register_dir_case_check(target_dir: Path) -> None:
+        if is_transfer_mode:
+            return
         check_dirs: list[Path] = [target_dir]
         if target_dir != target_root and target_root in target_dir.parents:
             check_dirs.insert(0, target_root)
@@ -199,7 +259,7 @@ def build_rename_plan(
                         file_size=0,
                     )
 
-    if target_root != source_root and is_case_only_rename(source_root, target_root):
+    if not is_transfer_mode and target_root != source_root and is_case_only_rename(source_root, target_root):
         dir_case_renames[normalize_case_key(source_root)] = PlanOperation(
             item_type="dir",
             action="rename_dir",
@@ -209,6 +269,8 @@ def build_rename_plan(
             dst_rel=target_root.name,
             file_size=0,
         )
+
+    primary_file_action: Literal["rename", "safe_move", "copy", "hardlink"] = mode
 
     for parsed in parsed_videos:
         key = normalize_case_key(parsed.path)
@@ -229,7 +291,6 @@ def build_rename_plan(
 
         video_sub_bindings = subs_by_video.get(key, [])
         assigned_subs = assign_disambiguated_suffixes(video_sub_bindings, config.subtitle)
-
         all_suffixes = [ext] + [suffix for _, suffix, _ in assigned_subs]
         max_suffix_bytes = max(utf8_byte_len(s) for s in all_suffixes)
 
@@ -269,7 +330,7 @@ def build_rename_plan(
                 else (ep_meta.title if ep_meta else "")
             ) or ""
 
-            if keep_in_current_folder:
+            if not is_transfer_mode and keep_in_current_folder:
                 dest_dir = Path(entry.path).parent
             else:
                 if season_num == 0:
@@ -294,7 +355,6 @@ def build_rename_plan(
                 "subgroup": subgroup,
                 "ext": ext,
             }
-
             full_stem = render_template(
                 profile.episode_filename_template,
                 base_vars,
@@ -327,7 +387,11 @@ def build_rename_plan(
                 ),
             )
         else:
-            dest_dir = Path(entry.path).parent if keep_in_current_folder else target_root
+            dest_dir = (
+                Path(entry.path).parent
+                if (not is_transfer_mode and keep_in_current_folder)
+                else target_root
+            )
             if not keep_in_current_folder:
                 _register_dir_case_check(dest_dir)
             base_vars = {
@@ -365,13 +429,13 @@ def build_rename_plan(
                 )
             )
 
-        action: Literal["rename", "keep"] = (
-            "keep" if to_display_path(dst_video) == entry.path else "rename"
+        vid_action = (
+            "keep" if to_display_path(dst_video) == entry.path else primary_file_action
         )
         operations.append(
             PlanOperation(
                 item_type="video",
-                action=action,
+                action=vid_action,
                 src_path=entry.path,
                 dst_path=to_display_path(dst_video),
                 src_rel=entry.rel_path,
@@ -382,7 +446,7 @@ def build_rename_plan(
             )
         )
 
-        # Subtitle operations with Jellyfin BCP 47 suffixes & UTF-8 transcoding flags
+        # Subtitles bound to this video
         for sub_binding, suffix, had_disambig in assigned_subs:
             dst_sub = dest_dir / f"{safe_stem}{suffix}"
             dst_sub_str = to_display_path(dst_sub)
@@ -406,11 +470,16 @@ def build_rename_plan(
                 and not sub_binding.is_binary
             )
 
-            sub_action: Literal["rename", "copy", "transcode_subtitle", "keep"]
             if sub_binding.is_external:
-                sub_action = "copy"
+                sub_action: Literal[
+                    "rename", "copy", "transcode_subtitle", "safe_move", "hardlink", "keep"
+                ] = "copy"
             elif dst_sub_str != sub_binding.subtitle_path:
-                sub_action = "rename"
+                # Hardlink + transcode would mutate the original inode, so copy instead when transcoding
+                if primary_file_action == "hardlink" and needs_tc:
+                    sub_action = "copy"
+                else:
+                    sub_action = primary_file_action
             elif needs_tc:
                 sub_action = "transcode_subtitle"
             else:
@@ -433,7 +502,7 @@ def build_rename_plan(
                 )
             )
 
-    # Optional handling for extra videos (move into Extras/ when requested)
+    # Extra videos explicitly moved to Extras/
     if extra_video_actions:
         extra_map = {normalize_case_key(k): v for k, v in extra_video_actions.items()}
         for ev in scan_result.extra_videos:
@@ -443,7 +512,11 @@ def build_rename_plan(
                 operations.append(
                     PlanOperation(
                         item_type="attachment",
-                        action="rename" if to_display_path(dst_ev) != ev.path else "keep",
+                        action=(
+                            "keep"
+                            if to_display_path(dst_ev) == ev.path
+                            else primary_file_action
+                        ),
                         src_path=ev.path,
                         dst_path=to_display_path(dst_ev),
                         src_rel=ev.rel_path,
@@ -452,27 +525,47 @@ def build_rename_plan(
                     )
                 )
 
-    # Preserve protected BD directories intact when root folder changes
-    if target_root != source_root and not is_case_only_rename(source_root, target_root):
-        for pdir in scan_result.protected_dirs:
-            dst_dir = target_root / pdir.rel_path
-            operations.append(
-                PlanOperation(
-                    item_type="dir",
-                    action="rename_dir",
-                    src_path=pdir.path,
-                    dst_path=to_display_path(dst_dir),
-                    src_rel=pdir.rel_path,
-                    dst_rel=pdir.rel_path,
-                    file_size=pdir.size,
+    # Protected BD directories (CDs/, Fonts/, Extras/, Scans/, etc.)
+    if normalize_case_key(target_root) != normalize_case_key(source_root):
+        if is_transfer_mode or merged_existing_show:
+            # Expand to file granularity for streaming progress, checksums & per-file merge conflict checks
+            for pdir in scan_result.protected_dirs:
+                for src_f, dst_f, rel_f, fsize in expand_protected_dir_files(pdir, target_root):
+                    operations.append(
+                        PlanOperation(
+                            item_type="protected_dir_file",
+                            action=primary_file_action,
+                            src_path=to_display_path(src_f),
+                            dst_path=to_display_path(dst_f),
+                            src_rel=rel_f,
+                            dst_rel=rel_f,
+                            file_size=fsize,
+                        )
+                    )
+        else:
+            for pdir in scan_result.protected_dirs:
+                dst_dir = target_root / pdir.rel_path
+                operations.append(
+                    PlanOperation(
+                        item_type="dir",
+                        action="rename_dir",
+                        src_path=pdir.path,
+                        dst_path=to_display_path(dst_dir),
+                        src_rel=pdir.rel_path,
+                        dst_rel=pdir.rel_path,
+                        file_size=pdir.size,
+                    )
                 )
-            )
 
     all_ops = list(dir_case_renames.values()) + operations
 
-    # === Static Pre-checks (Conflicts) ===
+    # === Static Pre-checks (Conflicts & Disk Space) ===
     file_ops = [op for op in all_ops if op.item_type != "dir"]
-    src_keys = {normalize_case_key(op.src_path) for op in file_ops if op.action == "rename"}
+    src_keys = {
+        normalize_case_key(op.src_path)
+        for op in file_ops
+        if op.action in ("rename", "safe_move")
+    }
     dst_seen: dict[str, PlanOperation] = {}
 
     for op in file_ops:
@@ -514,8 +607,34 @@ def build_rename_plan(
                     )
                 )
 
-    has_errors = any(issue.level == "error" for issue in issues)
     active_ops = [op for op in all_ops if op.action != "keep"]
+    total_bytes = sum(op.file_size for op in active_ops)
+    target_free_bytes = get_destination_free_bytes(target_root)
+
+    if mode in ("safe_move", "copy") and target_free_bytes is not None:
+        needs_copy_bytes = sum(
+            op.file_size
+            for op in active_ops
+            if op.action == "copy"
+            or (
+                op.action == "safe_move"
+                and not is_same_filesystem(op.src_path, Path(op.dst_path).parent)
+            )
+        )
+        if needs_copy_bytes > 0 and target_free_bytes < needs_copy_bytes:
+            issues.append(
+                PlanIssue(
+                    level="error",
+                    code="INSUFFICIENT_DISK_SPACE",
+                    message=(
+                        f"目标磁盘空间不足：需要 {needs_copy_bytes} 字节，"
+                        f"可用仅 {target_free_bytes} 字节"
+                    ),
+                    dst_path=to_display_path(target_root),
+                )
+            )
+
+    has_errors = any(issue.level == "error" for issue in issues)
     summary = (
         f"{metadata.title} ({metadata.year})"
         if metadata.year
@@ -523,15 +642,17 @@ def build_rename_plan(
     )
 
     return ExecutionPlan(
-        mode="rename",
+        mode=mode,
         source_root=to_display_path(source_root),
         target_root=to_display_path(target_root),
         summary_title=summary,
+        merged_existing_show=merged_existing_show,
+        target_free_bytes=target_free_bytes,
         operations=all_ops,
         issues=issues,
         can_execute=not has_errors,
         total_files=len(active_ops),
-        total_bytes=sum(op.file_size for op in active_ops),
+        total_bytes=total_bytes,
     )
 
 

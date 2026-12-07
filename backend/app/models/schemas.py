@@ -12,10 +12,12 @@ from app.core.subtitle.matcher import SubtitleBinding
 
 
 class TestConnectionRequest(BaseModel):
-    target: Literal["all", "tmdb", "bangumi"] = "all"
+    target: Literal["all", "tmdb", "bangumi", "jellyfin"] = "all"
     proxy: str | None = None
     tmdb_api_key: str | None = None
     bangumi_token: str | None = None
+    jellyfin_url: str | None = None
+    jellyfin_api_key: str | None = None
 
 
 class FsEntryItem(BaseModel):
@@ -61,6 +63,8 @@ class SubtitleImportResponse(BaseModel):
 class PreviewRequest(BaseModel):
     root_dir: str
     metadata: MediaMetadata
+    mode: Literal["rename", "safe_move", "copy", "hardlink"] = "rename"
+    target_base_dir: str | None = None
     profile_name: str | None = None
     rename_root_folder: bool = True
     keep_in_current_folder: bool = False
@@ -73,6 +77,7 @@ class PreviewRequest(BaseModel):
 
 class ExecuteJobRequest(BaseModel):
     plan: ExecutionPlan
+    async_mode: bool = False
 
 
 class TaskItemRecord(BaseModel):
