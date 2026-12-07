@@ -8,6 +8,7 @@ from app.core.metadata.base import MediaMetadata, SearchCandidate
 from app.core.parser import ParsedMediaItem
 from app.core.renamer.planner import EpisodeOverride, ExecutionPlan
 from app.core.scanner import ScanResult
+from app.core.subtitle.matcher import SubtitleBinding
 
 
 class TestConnectionRequest(BaseModel):
@@ -39,10 +40,22 @@ class ScanRequest(BaseModel):
 class ScanResponse(BaseModel):
     scan: ScanResult
     parsed_videos: list[ParsedMediaItem]
+    subtitle_bindings: list[SubtitleBinding] = Field(default_factory=list)
     inferred_media_type: Literal["tv", "movie"]
     inferred_title: str
     inferred_year: int | None = None
     candidates: list[SearchCandidate] = Field(default_factory=list)
+
+
+class SubtitleImportRequest(BaseModel):
+    root_dir: str
+    source_path: str
+    episode_offset: int = 0
+
+
+class SubtitleImportResponse(BaseModel):
+    resolved_dir: str
+    bindings: list[SubtitleBinding] = Field(default_factory=list)
 
 
 class PreviewRequest(BaseModel):
@@ -54,6 +67,8 @@ class PreviewRequest(BaseModel):
     season_override: int | None = None
     episode_offset: int = 0
     item_overrides: list[EpisodeOverride] = Field(default_factory=list)
+    subtitle_bindings: list[SubtitleBinding] | None = None
+    extra_video_actions: dict[str, Literal["ignore", "extras", "specials"]] | None = None
 
 
 class ExecuteJobRequest(BaseModel):

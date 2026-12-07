@@ -22,11 +22,14 @@ async def execute_job(payload: ExecuteJobRequest, request: Request) -> BatchExec
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     cfg = request.app.state.config_manager.get()
+    backup_root = request.app.state.config_manager.config_dir / "undo_backups"
     db = request.app.state.db
     return await execute_rename_plan(
         plan,
         db,
         clean_empty_source_dirs=cfg.migration.clean_empty_source_dirs,
+        backup_root=backup_root,
+        keep_undo_backups_batches=cfg.subtitle.keep_undo_backups_batches,
     )
 
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import tempfile
 from collections import Counter
+from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 
 from app.core.metadata.base import MediaMetadata, SearchCandidate
 from app.core.metadata.resolver import MetadataResolver
@@ -11,7 +13,15 @@ from app.core.parser import parse_media_filename
 from app.core.path_utils import assert_path_allowed
 from app.core.renamer.planner import ExecutionPlan, build_rename_plan
 from app.core.scanner import scan_directory
-from app.models.schemas import PreviewRequest, ScanRequest, ScanResponse
+from app.core.subtitle.archive import ARCHIVE_EXTENSIONS, UnsafeArchiveError
+from app.core.subtitle.matcher import import_external_subtitles, match_same_dir_subtitles
+from app.models.schemas import (
+    PreviewRequest,
+    ScanRequest,
+    ScanResponse,
+    SubtitleImportRequest,
+    SubtitleImportResponse,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["workspace"])
 
@@ -45,6 +55,12 @@ async def scan_workspace(payload: ScanRequest, request: Request) -> ScanResponse
         )
         for v in main_videos
     ]
+    sub_bindings = match_same_dir_subtitles(
+        main_videos,
+        parsed,
+        scan.subtitles,
+        cfg.subtitle,
+    )
 
     inferred_type: Literal["tv", "movie"] = "tv"
     if parsed and all(p.media_type == "movie" for p in parsed):
@@ -68,11 +84,99 @@ async def scan_workspace(payload: ScanRequest, request: Request) -> ScanResponse
     return ScanResponse(
         scan=scan,
         parsed_videos=parsed,
+        subtitle_bindings=sub_bindings,
         inferred_media_type=inferred_type,
         inferred_title=inferred_title,
         inferred_year=inferred_year,
         candidates=candidates,
     )
+
+
+@router.post("/subtitle/import", response_model=SubtitleImportResponse)
+async def import_subtitles(
+    payload: SubtitleImportRequest,
+    request: Request,
+) -> SubtitleImportResponse:
+    cfg = request.app.state.config_manager.get()
+    try:
+        root_resolved = assert_path_allowed(payload.root_dir)
+        src_resolved = assert_path_allowed(payload.source_path)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    try:
+        scan = scan_directory(root_resolved, exclude_folder_regex=cfg.renamer.exclude_folder_regex)
+        parsed = [
+            parse_media_filename(
+                v.path,
+                root_dir=root_resolved,
+                custom_rules=cfg.renamer.custom_regex_rules,
+                sibling_video_count=len(scan.main_videos),
+            )
+            for v in scan.main_videos
+        ]
+        resolved_dir, bindings = import_external_subtitles(
+            src_resolved,
+            parsed,
+            cfg.subtitle,
+            episode_offset=payload.episode_offset,
+        )
+    except UnsafeArchiveError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return SubtitleImportResponse(resolved_dir=resolved_dir, bindings=bindings)
+
+
+@router.post("/subtitle/upload", response_model=SubtitleImportResponse)
+async def upload_subtitle_archive(
+    request: Request,
+    root_dir: str = Form(...),
+    episode_offset: int = Form(0),
+    file: UploadFile = File(...),
+) -> SubtitleImportResponse:
+    cfg = request.app.state.config_manager.get()
+    try:
+        root_resolved = assert_path_allowed(root_dir)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    suffix = Path(file.filename or "upload.zip").suffix.lower()
+    if suffix not in ARCHIVE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="仅支持上传 .zip 或 .7z 字幕压缩包")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="mediaarker_upload_"))
+    archive_file = tmp_dir / f"archive{suffix}"
+    content = await file.read()
+    archive_file.write_bytes(content)
+
+    try:
+        scan = scan_directory(root_resolved, exclude_folder_regex=cfg.renamer.exclude_folder_regex)
+        parsed = [
+            parse_media_filename(
+                v.path,
+                root_dir=root_resolved,
+                custom_rules=cfg.renamer.custom_regex_rules,
+                sibling_video_count=len(scan.main_videos),
+            )
+            for v in scan.main_videos
+        ]
+        resolved_dir, bindings = import_external_subtitles(
+            archive_file,
+            parsed,
+            cfg.subtitle,
+            episode_offset=episode_offset,
+            extract_dir=tmp_dir / "extracted",
+        )
+    except UnsafeArchiveError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return SubtitleImportResponse(resolved_dir=resolved_dir, bindings=bindings)
 
 
 @router.get("/metadata/search", response_model=list[SearchCandidate])
@@ -158,4 +262,6 @@ async def preview_workspace(payload: PreviewRequest, request: Request) -> Execut
         season_override=payload.season_override,
         episode_offset=payload.episode_offset,
         item_overrides=payload.item_overrides,
+        subtitle_bindings=payload.subtitle_bindings,
+        extra_video_actions=payload.extra_video_actions,
     )

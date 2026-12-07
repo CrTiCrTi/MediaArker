@@ -17,7 +17,12 @@ from app.core.path_utils import (
 )
 from app.core.renamer.sanitizer import build_safe_stem, utf8_byte_len
 from app.core.renamer.template import render_template
-from app.core.scanner import ScannedEntry, ScanResult
+from app.core.scanner import ScanResult
+from app.core.subtitle.matcher import (
+    SubtitleBinding,
+    assign_disambiguated_suffixes,
+    match_same_dir_subtitles,
+)
 
 
 class EpisodeOverride(BaseModel):
@@ -40,13 +45,16 @@ class PlanIssue(BaseModel):
 class PlanOperation(BaseModel):
     op_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
     item_type: Literal["video", "subtitle", "protected_dir_file", "attachment", "dir"]
-    action: Literal["rename", "rename_dir", "keep"]
+    action: Literal["rename", "rename_dir", "copy", "transcode_subtitle", "safe_move", "hardlink", "keep"]
     src_path: str
     dst_path: str
     src_rel: str = ""
     dst_rel: str = ""
     file_size: int = 0
     truncated: bool = False
+    needs_transcode: bool = False
+    original_encoding: str | None = None
+    is_external_subtitle: bool = False
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 
@@ -62,33 +70,6 @@ class ExecutionPlan(BaseModel):
     can_execute: bool = True
     total_files: int = 0
     total_bytes: int = 0
-
-
-def _match_same_dir_subtitles(
-    video: ScannedEntry,
-    parsed_video: ParsedMediaItem,
-    subtitles: list[ScannedEntry],
-    claimed_sub_paths: set[str],
-) -> list[tuple[ScannedEntry, str]]:
-    """
-    Associate same-directory subtitles with a video by stem prefix match.
-    Returns list of (subtitle_entry, suffix_after_stem) e.g. (sub, '.zh-Hans.ass').
-    """
-    video_stem = Path(video.name).stem
-    video_parent = video.parent_rel
-    matched: list[tuple[ScannedEntry, str]] = []
-
-    for sub in subtitles:
-        if sub.path in claimed_sub_paths:
-            continue
-        if sub.parent_rel != video_parent:
-            continue
-        if sub.name.lower().startswith(video_stem.lower() + "."):
-            suffix = sub.name[len(video_stem) :]
-            matched.append((sub, suffix))
-            claimed_sub_paths.add(sub.path)
-
-    return matched
 
 
 def _find_case_different_existing_dir(target_dir: Path) -> Path | None:
@@ -123,10 +104,12 @@ def build_rename_plan(
     season_override: int | None = None,
     episode_offset: int = 0,
     item_overrides: list[EpisodeOverride] | None = None,
+    subtitle_bindings: list[SubtitleBinding] | None = None,
+    extra_video_actions: dict[str, Literal["ignore", "extras", "specials"]] | None = None,
 ) -> ExecutionPlan:
     """
     Generate an immutable Dry Run ExecutionPlan for local in-place renaming,
-    performing full conflict, truncation, and case-rename prechecks.
+    performing full conflict, truncation, subtitle alignment/transcoding, and case-rename prechecks.
     """
     profile = config.renamer.get_profile(profile_name)
     forbidden_mode = config.renamer.forbidden_char_mode
@@ -162,13 +145,42 @@ def build_rename_plan(
     }
     entry_by_path = {normalize_case_key(e.path): e for e in scan_result.entries}
 
+    # Resolve subtitle bindings (auto-match same-dir subtitles if caller didn't supply explicit bindings)
+    resolved_subs = (
+        subtitle_bindings
+        if subtitle_bindings is not None
+        else match_same_dir_subtitles(
+            scan_result.main_videos,
+            parsed_videos,
+            scan_result.subtitles,
+            config.subtitle,
+        )
+    )
+    subs_by_video: dict[str, list[SubtitleBinding]] = {}
+    unmatched_subs: list[SubtitleBinding] = []
+    for sb in resolved_subs:
+        if not sb.keep:
+            continue
+        if sb.video_path:
+            subs_by_video.setdefault(normalize_case_key(sb.video_path), []).append(sb)
+        else:
+            unmatched_subs.append(sb)
+
     operations: list[PlanOperation] = []
     issues: list[PlanIssue] = []
-    claimed_sub_paths: set[str] = set()
     dir_case_renames: dict[str, PlanOperation] = {}
 
+    for u_sub in unmatched_subs:
+        issues.append(
+            PlanIssue(
+                level="warning",
+                code="UNMATCHED_SUBTITLE",
+                message=f"未配对的外挂字幕（将保持原位）：{u_sub.subtitle_name}",
+                src_path=u_sub.subtitle_path,
+            )
+        )
+
     def _register_dir_case_check(target_dir: Path) -> None:
-        # Walk target_dir up to target_root's parent checking for case-only existing dirs
         check_dirs: list[Path] = [target_dir]
         if target_dir != target_root and target_root in target_dir.parents:
             check_dirs.insert(0, target_root)
@@ -215,17 +227,21 @@ def build_rename_plan(
         )
         ext = entry.ext
 
-        related_subs = _match_same_dir_subtitles(
-            entry, parsed, scan_result.subtitles, claimed_sub_paths
-        )
-        all_suffixes = [ext] + [suffix for _, suffix in related_subs]
+        video_sub_bindings = subs_by_video.get(key, [])
+        assigned_subs = assign_disambiguated_suffixes(video_sub_bindings, config.subtitle)
+
+        all_suffixes = [ext] + [suffix for _, suffix, _ in assigned_subs]
         max_suffix_bytes = max(utf8_byte_len(s) for s in all_suffixes)
 
         if media_type == "tv":
             season_num = (
                 override.season
                 if (override and override.season is not None)
-                else (season_override if season_override is not None else (parsed.season if parsed.season is not None else 1))
+                else (
+                    season_override
+                    if season_override is not None
+                    else (parsed.season if parsed.season is not None else 1)
+                )
             )
             ep_num: int | None
             if override and override.episode is not None:
@@ -366,24 +382,75 @@ def build_rename_plan(
             )
         )
 
-        # Keep same-directory associated subtitles aligned with the video stem
-        for sub_entry, suffix in related_subs:
+        # Subtitle operations with Jellyfin BCP 47 suffixes & UTF-8 transcoding flags
+        for sub_binding, suffix, had_disambig in assigned_subs:
             dst_sub = dest_dir / f"{safe_stem}{suffix}"
-            sub_action: Literal["rename", "keep"] = (
-                "keep" if to_display_path(dst_sub) == sub_entry.path else "rename"
+            dst_sub_str = to_display_path(dst_sub)
+            sub_warnings: list[str] = []
+            if had_disambig:
+                msg = f"同集存在多条同语言字幕，已自动消歧命名：{dst_sub.name}"
+                sub_warnings.append(msg)
+                issues.append(
+                    PlanIssue(
+                        level="warning",
+                        code="SUBTITLE_DISAMBIGUATED",
+                        message=msg,
+                        src_path=sub_binding.subtitle_path,
+                        dst_path=dst_sub_str,
+                    )
+                )
+
+            needs_tc = (
+                sub_binding.needs_transcode
+                and config.subtitle.convert_to_utf8
+                and not sub_binding.is_binary
             )
+
+            sub_action: Literal["rename", "copy", "transcode_subtitle", "keep"]
+            if sub_binding.is_external:
+                sub_action = "copy"
+            elif dst_sub_str != sub_binding.subtitle_path:
+                sub_action = "rename"
+            elif needs_tc:
+                sub_action = "transcode_subtitle"
+            else:
+                sub_action = "keep"
+
             operations.append(
                 PlanOperation(
                     item_type="subtitle",
                     action=sub_action,
-                    src_path=sub_entry.path,
-                    dst_path=to_display_path(dst_sub),
-                    src_rel=sub_entry.rel_path,
+                    src_path=sub_binding.subtitle_path,
+                    dst_path=dst_sub_str,
+                    src_rel=sub_binding.subtitle_name,
                     dst_rel=_safe_rel(dst_sub, target_root),
-                    file_size=sub_entry.size,
+                    file_size=sub_binding.size,
                     truncated=truncated,
+                    needs_transcode=needs_tc,
+                    original_encoding=sub_binding.encoding,
+                    is_external_subtitle=sub_binding.is_external,
+                    warnings=sub_warnings,
                 )
             )
+
+    # Optional handling for extra videos (move into Extras/ when requested)
+    if extra_video_actions:
+        extra_map = {normalize_case_key(k): v for k, v in extra_video_actions.items()}
+        for ev in scan_result.extra_videos:
+            ev_act = extra_map.get(normalize_case_key(ev.path), "ignore")
+            if ev_act == "extras":
+                dst_ev = target_root / "Extras" / ev.name
+                operations.append(
+                    PlanOperation(
+                        item_type="attachment",
+                        action="rename" if to_display_path(dst_ev) != ev.path else "keep",
+                        src_path=ev.path,
+                        dst_path=to_display_path(dst_ev),
+                        src_rel=ev.rel_path,
+                        dst_rel=_safe_rel(dst_ev, target_root),
+                        file_size=ev.size,
+                    )
+                )
 
     # Preserve protected BD directories intact when root folder changes
     if target_root != source_root and not is_case_only_rename(source_root, target_root):
@@ -401,12 +468,11 @@ def build_rename_plan(
                 )
             )
 
-    # Prepend directory case-only renames so directories get correct casing cleanly
     all_ops = list(dir_case_renames.values()) + operations
 
     # === Static Pre-checks (Conflicts) ===
     file_ops = [op for op in all_ops if op.item_type != "dir"]
-    src_keys = {normalize_case_key(op.src_path) for op in file_ops}
+    src_keys = {normalize_case_key(op.src_path) for op in file_ops if op.action == "rename"}
     dst_seen: dict[str, PlanOperation] = {}
 
     for op in file_ops:
@@ -414,7 +480,6 @@ def build_rename_plan(
             continue
         dst_key = normalize_case_key(op.dst_path)
 
-        # 1. Batch-internal target collision
         if dst_key in dst_seen:
             other = dst_seen[dst_key]
             msg = f"批次内部目标冲突：{op.src_rel} 与 {other.src_rel} 均映射到 {op.dst_path}"
@@ -431,23 +496,23 @@ def build_rename_plan(
         else:
             dst_seen[dst_key] = op
 
-        # 2. External target collision (target already exists and is not part of this batch)
-        if (
-            safe_exists(op.dst_path)
-            and dst_key not in src_keys
-            and not is_case_only_rename(op.src_path, op.dst_path)
-        ):
-            msg = f"目标文件已存在，禁止覆盖：{op.dst_path}"
-            op.errors.append(msg)
-            issues.append(
-                PlanIssue(
-                    level="error",
-                    code="TARGET_EXISTS",
-                    message=msg,
-                    src_path=op.src_path,
-                    dst_path=op.dst_path,
+        if op.action != "transcode_subtitle":
+            if (
+                safe_exists(op.dst_path)
+                and dst_key not in src_keys
+                and not is_case_only_rename(op.src_path, op.dst_path)
+            ):
+                msg = f"目标文件已存在，禁止覆盖：{op.dst_path}"
+                op.errors.append(msg)
+                issues.append(
+                    PlanIssue(
+                        level="error",
+                        code="TARGET_EXISTS",
+                        message=msg,
+                        src_path=op.src_path,
+                        dst_path=op.dst_path,
+                    )
                 )
-            )
 
     has_errors = any(issue.level == "error" for issue in issues)
     active_ops = [op for op in all_ops if op.action != "keep"]

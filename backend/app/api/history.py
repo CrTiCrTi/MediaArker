@@ -30,8 +30,9 @@ async def list_history(request: Request, limit: int = 50, offset: int = 0) -> li
 @router.post("/{batch_id}/undo-preview", response_model=UndoPreview)
 async def get_undo_preview(batch_id: str, request: Request) -> UndoPreview:
     db = request.app.state.db
+    backup_root = request.app.state.config_manager.config_dir / "undo_backups"
     try:
-        return await preview_undo(batch_id, db)
+        return await preview_undo(batch_id, db, backup_root=backup_root)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -39,8 +40,9 @@ async def get_undo_preview(batch_id: str, request: Request) -> UndoPreview:
 @router.post("/{batch_id}/undo", response_model=UndoResult)
 async def run_undo(batch_id: str, request: Request) -> UndoResult:
     db = request.app.state.db
+    backup_root = request.app.state.config_manager.config_dir / "undo_backups"
     try:
-        result = await execute_undo(batch_id, db)
+        result = await execute_undo(batch_id, db, backup_root=backup_root)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

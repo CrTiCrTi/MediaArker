@@ -17,6 +17,9 @@ dependencies = [
     "tenacity>=9.0.0",
     "anitopy>=2.1.1",
     "guessit>=3.8.0",
+    "charset-normalizer>=3.4.0",
+    "py7zr>=0.22.0",
+    "python-multipart>=0.0.12",
 ]
 
 [project.optional-dependencies]

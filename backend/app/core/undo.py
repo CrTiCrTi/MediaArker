@@ -42,8 +42,14 @@ class UndoResult(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
-async def preview_undo(batch_id: str, db: Database) -> UndoPreview:
+async def preview_undo(
+    batch_id: str,
+    db: Database,
+    *,
+    backup_root: Path | None = None,
+) -> UndoPreview:
     """Preview reverse operations for a batch and check for missing targets or occupied restore paths."""
+    effective_backup_root = backup_root or (db.db_path.parent / "undo_backups")
     async with db.connection() as conn:
         cursor = await conn.execute(
             "SELECT batch_id, status, mode FROM task_batches WHERE batch_id = ?",
@@ -63,6 +69,12 @@ async def preview_undo(batch_id: str, db: Database) -> UndoPreview:
             (batch_id,),
         )
         rows = await item_cursor.fetchall()
+
+        bak_cursor = await conn.execute(
+            "SELECT task_item_id, backup_rel_path FROM subtitle_backups WHERE batch_id = ?",
+            (batch_id,),
+        )
+        backups = {r["task_item_id"]: r["backup_rel_path"] for r in await bak_cursor.fetchall()}
 
     if batch["status"] == "undone":
         return UndoPreview(
@@ -116,6 +128,27 @@ async def preview_undo(batch_id: str, db: Database) -> UndoPreview:
                         reason=f"原路径已被外部文件占用：{r['src_path']}",
                     )
                 )
+        elif action == "transcode_subtitle":
+            if not safe_exists(r["dst_path"]):
+                conflicts.append(
+                    UndoConflict(
+                        item_id=r["id"],
+                        action=action,
+                        current_path=r["dst_path"],
+                        restore_path=r["src_path"],
+                        reason=f"字幕文件已不存在：{r['dst_path']}",
+                    )
+                )
+            elif r["id"] in backups and not safe_exists(effective_backup_root / backups[r["id"]]):
+                conflicts.append(
+                    UndoConflict(
+                        item_id=r["id"],
+                        action=action,
+                        current_path=r["dst_path"],
+                        restore_path=r["src_path"],
+                        reason="原编码备份文件缺失，无法还原字幕编码",
+                    )
+                )
 
     return UndoPreview(
         batch_id=batch_id,
@@ -126,9 +159,18 @@ async def preview_undo(batch_id: str, db: Database) -> UndoPreview:
     )
 
 
-async def execute_undo(batch_id: str, db: Database) -> UndoResult:
-    """Execute one-click Undo for a completed batch, restoring files and directory casing 100%."""
-    preview = await preview_undo(batch_id, db)
+async def execute_undo(
+    batch_id: str,
+    db: Database,
+    *,
+    backup_root: Path | None = None,
+) -> UndoResult:
+    """
+    Execute one-click Undo for a completed batch, restoring files, directory casing,
+    and original pre-transcode subtitle bytes 100%.
+    """
+    effective_backup_root = backup_root or (db.db_path.parent / "undo_backups")
+    preview = await preview_undo(batch_id, db, backup_root=effective_backup_root)
     if not preview.can_undo:
         reasons = [c.reason for c in preview.conflicts] or ["无可回滚项"]
         return UndoResult(
@@ -150,14 +192,16 @@ async def execute_undo(batch_id: str, db: Database) -> UndoResult:
         )
         rows = await cursor.fetchall()
 
-    # Group reverse operations in strict reverse dependency order:
-    # 1. Recreate removed source directories (action == 'rmdir')
-    # 2. Reverse protected dir moves (action == 'rename_dir' where non-case-only)
-    # 3. Reverse file renames via two_phase_rename_batch (handles chain offsets safely!)
-    # 4. Remove newly created empty directories (action == 'mkdir', deepest first)
-    # 5. Reverse case-only directory renames (e.g. Season 1 -> season 1, deepest first)
+        bak_cursor = await conn.execute(
+            "SELECT task_item_id, backup_rel_path FROM subtitle_backups WHERE batch_id = ?",
+            (batch_id,),
+        )
+        backups = {r["task_item_id"]: r["backup_rel_path"] for r in await bak_cursor.fetchall()}
+
     rmdir_rows = [r for r in rows if r["action"] == "rmdir"]
     file_rename_rows = [r for r in rows if r["action"] == "rename"]
+    copy_rows = [r for r in rows if r["action"] == "copy"]
+    transcode_only_rows = [r for r in rows if r["action"] == "transcode_subtitle"]
     mkdir_rows = [r for r in rows if r["action"] == "mkdir"]
     dir_rename_rows = [r for r in rows if r["action"] == "rename_dir"]
 
@@ -184,7 +228,7 @@ async def execute_undo(batch_id: str, db: Database) -> UndoResult:
             two_phase_rename_batch([(Path(r["dst_path"]), orig_p)])
             restored += 1
 
-        # 3. Ensure all original file parent dirs exist, then two-phase rename files back
+        # 3. Reverse file renames via two_phase_rename_batch and restore any subtitle raw bytes
         if file_rename_rows:
             for r in file_rename_rows:
                 safe_mkdir(Path(r["src_path"]).parent, parents=True, exist_ok=True)
@@ -192,7 +236,29 @@ async def execute_undo(batch_id: str, db: Database) -> UndoResult:
                 (Path(r["dst_path"]), Path(r["src_path"])) for r in file_rename_rows
             ]
             two_phase_rename_batch(reverse_pairs)
+            for r in file_rename_rows:
+                if r["id"] in backups:
+                    bak_path = effective_backup_root / backups[r["id"]]
+                    if safe_exists(bak_path):
+                        raw_orig = Path(to_os_path(bak_path)).read_bytes()
+                        Path(to_os_path(r["src_path"])).write_bytes(raw_orig)
             restored += len(file_rename_rows)
+
+        # 3b. Restore transcode-only subtitles from raw byte backups
+        for r in transcode_only_rows:
+            if r["id"] in backups:
+                bak_path = effective_backup_root / backups[r["id"]]
+                if safe_exists(bak_path):
+                    raw_orig = Path(to_os_path(bak_path)).read_bytes()
+                    Path(to_os_path(r["src_path"])).write_bytes(raw_orig)
+            restored += 1
+
+        # 3c. Remove copied imported subtitles
+        for r in copy_rows:
+            dst_p = Path(r["dst_path"])
+            if safe_exists(dst_p):
+                os.remove(to_os_path(dst_p))
+            restored += 1
 
         # 4. Remove newly created directories if now empty (deepest first)
         for r in sorted(mkdir_rows, key=lambda x: len(Path(x["dst_path"]).parts), reverse=True):
