@@ -48,6 +48,9 @@ const protectedDirs = computed(
 const extraVideos = computed(
   () => ws.scanResult?.entries.filter((e) => e.category === 'EXTRA_VIDEO') ?? [],
 )
+const attachments = computed(
+  () => ws.scanResult?.entries.filter((e) => e.category === 'OTHER_ATTACHMENT') ?? [],
+)
 const planErrors = computed(
   () => ws.plan?.issues.filter((i) => i.level === 'error') ?? [],
 )
@@ -402,8 +405,8 @@ function actionLabel(act: string): string {
         </div>
       </div>
 
-      <!-- Protected BD Dirs & Extra Videos Controls -->
-      <div v-if="protectedDirs.length || extraVideos.length" class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <!-- Protected BD Dirs, Extra Videos & Companion Attachments Controls -->
+      <div v-if="protectedDirs.length || extraVideos.length || attachments.length" class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div v-if="protectedDirs.length" class="space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
@@ -460,6 +463,47 @@ function actionLabel(act: string): string {
               <option value="ignore">忽略（原地不动）</option>
               <option value="extras">移入 Extras/</option>
             </select>
+          </div>
+        </div>
+
+        <div v-if="attachments.length" class="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-sky-700 dark:text-sky-400">
+              其他伴随文件（字体包 / 说明 / 压缩包等，共 {{ attachments.length }} 个）：
+            </span>
+            <div class="flex gap-1.5">
+              <button
+                class="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                @click="attachments.forEach((a) => (ws.attachmentActions[a.path] = 'keep'))"
+              >
+                全部随行
+              </button>
+              <button
+                class="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                @click="attachments.forEach((a) => (ws.attachmentActions[a.path] = 'skip'))"
+              >
+                全部跳过
+              </button>
+            </div>
+          </div>
+          <div class="space-y-1.5">
+            <div
+              v-for="att in attachments"
+              :key="att.path"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-xs dark:bg-slate-800/60"
+            >
+              <div class="flex min-w-0 items-center gap-2 font-mono">
+                <span class="truncate text-slate-700 dark:text-slate-200">{{ att.rel_path }}</span>
+                <span class="shrink-0 text-slate-400">({{ formatBytes(att.size) }})</span>
+              </div>
+              <select
+                v-model="ws.attachmentActions[att.path]"
+                class="rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+              >
+                <option value="keep">随行保留（原名）</option>
+                <option value="skip">跳过（留在原处不带走）</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>

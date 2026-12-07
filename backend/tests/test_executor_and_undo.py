@@ -304,3 +304,58 @@ async def test_protected_dir_actions_skip_and_map_sps_to_extras_with_undo(tmp_pa
     assert undo_res.status == "undone"
     assert not renamed_root.exists()
     assert _snapshot_tree(workspace) == before
+
+
+@pytest.mark.asyncio
+async def test_companion_attachments_carry_over_and_skip_with_undo(tmp_path: Path):
+    """Companion files like [Fonts].7z must not vanish: keep moves & undoes cleanly, skip leaves behind."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    workspace = tmp_path / "lib"
+    raw_show = workspace / "86-不存在的战区-"
+    raw_show.mkdir(parents=True)
+    (raw_show / "[UHA] EIGHTY SIX 1.mkv").write_bytes(b"ep1")
+    fonts_7z = raw_show / "[UHA-WINGS&VCB-Studio] EIGHTY SIX [Fonts].7z"
+    readme = raw_show / "README.txt"
+    fonts_7z.write_bytes(b"7z-fonts-payload")
+    readme.write_bytes(b"readme-text")
+
+    before = _snapshot_tree(workspace)
+
+    meta = MediaMetadata(
+        source="tmdb",
+        source_id="100565",
+        media_type="tv",
+        title="86-不存在的战区-",
+        year=2021,
+    )
+    cfg = AppConfig()
+    scan = scan_directory(raw_show)
+    parsed = [parse_media_filename(v.path, root_dir=raw_show) for v in scan.main_videos]
+
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        rename_root_folder=True,
+        attachment_actions={
+            str(fonts_7z): "keep",
+            str(readme): "skip",
+        },
+    )
+    assert plan.can_execute is True
+
+    res = await execute_rename_plan(plan, db)
+    assert res.status == "completed"
+
+    renamed_root = workspace / "86-不存在的战区- (2021)"
+    assert (renamed_root / "[UHA-WINGS&VCB-Studio] EIGHTY SIX [Fonts].7z").read_bytes() == b"7z-fonts-payload"
+    assert not (renamed_root / "README.txt").exists()
+    assert readme.read_bytes() == b"readme-text"
+
+    undo_res = await execute_undo(res.batch_id, db)
+    assert undo_res.status == "undone"
+    assert not renamed_root.exists()
+    assert _snapshot_tree(workspace) == before

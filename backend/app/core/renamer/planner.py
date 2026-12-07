@@ -121,6 +121,7 @@ def build_rename_plan(
     subtitle_bindings: list[SubtitleBinding] | None = None,
     extra_video_actions: dict[str, Literal["ignore", "extras", "specials"]] | None = None,
     protected_dir_actions: dict[str, Literal["keep", "extras", "skip"]] | None = None,
+    attachment_actions: dict[str, Literal["keep", "skip"]] | None = None,
 ) -> ExecutionPlan:
     """
     Generate an immutable Dry Run ExecutionPlan supporting all 4 modes:
@@ -628,6 +629,40 @@ def build_rename_plan(
                         file_size=pdir.size,
                     )
                 )
+
+    # Other companion attachments (e.g. [Fonts].7z, README.txt, .ttf, .mka, .sfv)
+    if root_changed:
+        att_action_map = {
+            normalize_case_key(k): v for k, v in (attachment_actions or {}).items()
+        }
+        att_rel_map = {k: v for k, v in (attachment_actions or {}).items()}
+        junk_lower = {j.lower() for j in config.migration.ignore_junk_when_cleaning}
+        for att in scan_result.attachments:
+            default_act: Literal["keep", "skip"] = (
+                "skip" if att.name.lower() in junk_lower else "keep"
+            )
+            a_act = att_action_map.get(
+                normalize_case_key(att.path),
+                att_rel_map.get(att.rel_path, default_act),
+            )
+            if a_act == "skip":
+                continue
+            dst_att = target_root / Path(att.rel_path)
+            operations.append(
+                PlanOperation(
+                    item_type="attachment",
+                    action=(
+                        "keep"
+                        if to_display_path(dst_att) == att.path
+                        else primary_file_action
+                    ),
+                    src_path=att.path,
+                    dst_path=to_display_path(dst_att),
+                    src_rel=att.rel_path,
+                    dst_rel=_safe_rel(dst_att, target_root),
+                    file_size=att.size,
+                )
+            )
 
     all_ops = list(dir_case_renames.values()) + operations
 

@@ -36,6 +36,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const itemOverrides = ref<Record<string, EpisodeOverride>>({})
   const extraVideoActions = ref<Record<string, 'ignore' | 'extras' | 'specials'>>({})
   const protectedDirActions = ref<Record<string, 'keep' | 'extras' | 'skip'>>({})
+  const attachmentActions = ref<Record<string, 'keep' | 'skip'>>({})
   const plan = ref<ExecutionPlan | null>(null)
 
   async function runScan(autoMatch = true) {
@@ -71,16 +72,21 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
       const evMap: Record<string, 'ignore' | 'extras' | 'specials'> = {}
       const pdirMap: Record<string, 'keep' | 'extras' | 'skip'> = {}
+      const attMap: Record<string, 'keep' | 'skip'> = {}
       const videoExtraDirRe = /^(sps?|bonus|menus?|ncop.*|nced.*|pv.*|cm.*|trailers?)$/i
+      const junkRe = /^(\.ds_store|thumbs\.db|desktop\.ini)$/i
       for (const entry of res.scan.entries) {
         if (entry.category === 'EXTRA_VIDEO') {
           evMap[entry.path] = 'ignore'
         } else if (entry.category === 'PROTECTED_DIR') {
           pdirMap[entry.path] = videoExtraDirRe.test(entry.name) ? 'extras' : 'keep'
+        } else if (entry.category === 'OTHER_ATTACHMENT') {
+          attMap[entry.path] = junkRe.test(entry.name) ? 'skip' : 'keep'
         }
       }
       extraVideoActions.value = evMap
       protectedDirActions.value = pdirMap
+      attachmentActions.value = attMap
 
       // Initialize metadata from top candidate or inferred title
       if (res.candidates.length > 0) {
@@ -168,6 +174,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         subtitle_bindings: subtitleBindings.value,
         extra_video_actions: extraVideoActions.value,
         protected_dir_actions: protectedDirActions.value,
+        attachment_actions: attachmentActions.value,
       })
       step.value = 4
       return true
@@ -218,6 +225,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     itemOverrides,
     extraVideoActions,
     protectedDirActions,
+    attachmentActions,
     plan,
     runScan,
     selectCandidate,
