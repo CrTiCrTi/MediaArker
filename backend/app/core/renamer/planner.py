@@ -120,6 +120,7 @@ def build_rename_plan(
     item_overrides: list[EpisodeOverride] | None = None,
     subtitle_bindings: list[SubtitleBinding] | None = None,
     extra_video_actions: dict[str, Literal["ignore", "extras", "specials"]] | None = None,
+    protected_dir_actions: dict[str, Literal["keep", "extras", "skip"]] | None = None,
 ) -> ExecutionPlan:
     """
     Generate an immutable Dry Run ExecutionPlan supporting all 4 modes:
@@ -525,11 +526,83 @@ def build_rename_plan(
                     )
                 )
 
-    # Protected BD directories (CDs/, Fonts/, Extras/, Scans/, etc.)
-    if normalize_case_key(target_root) != normalize_case_key(source_root):
-        if is_transfer_mode or merged_existing_show:
-            # Expand to file granularity for streaming progress, checksums & per-file merge conflict checks
-            for pdir in scan_result.protected_dirs:
+    # Protected BD directories (CDs/, Fonts/, Extras/, Scans/, SPs/, etc.)
+    pdir_action_map = {
+        normalize_case_key(k): v for k, v in (protected_dir_actions or {}).items()
+    }
+    pdir_rel_map = {k: v for k, v in (protected_dir_actions or {}).items()}
+    root_changed = normalize_case_key(target_root) != normalize_case_key(source_root)
+
+    # Count how many protected dirs will target target_root/Extras so we merge files cleanly if >1
+    extras_target_count = 0
+    for pdir in scan_result.protected_dirs:
+        p_act = pdir_action_map.get(
+            normalize_case_key(pdir.path),
+            pdir_rel_map.get(pdir.rel_path, "keep"),
+        )
+        if p_act == "extras" or (p_act == "keep" and pdir.rel_path.lower() == "extras"):
+            extras_target_count += 1
+
+    for pdir in scan_result.protected_dirs:
+        p_act = pdir_action_map.get(
+            normalize_case_key(pdir.path),
+            pdir_rel_map.get(pdir.rel_path, "keep"),
+        )
+        if p_act == "skip":
+            continue
+
+        if p_act == "extras":
+            dst_extras = target_root / "Extras"
+            if normalize_case_key(pdir.path) == normalize_case_key(dst_extras):
+                if pdir.name != "Extras":
+                    operations.append(
+                        PlanOperation(
+                            item_type="dir",
+                            action="rename_dir",
+                            src_path=pdir.path,
+                            dst_path=to_display_path(dst_extras),
+                            src_rel=pdir.rel_path,
+                            dst_rel="Extras",
+                            file_size=pdir.size,
+                        )
+                    )
+                continue
+
+            needs_file_expand = (
+                is_transfer_mode
+                or merged_existing_show
+                or extras_target_count > 1
+                or safe_exists(dst_extras)
+            )
+            if needs_file_expand:
+                for src_f, dst_f, rel_f, fsize in expand_protected_dir_files(
+                    pdir, target_root, dest_rel_prefix="Extras"
+                ):
+                    operations.append(
+                        PlanOperation(
+                            item_type="protected_dir_file",
+                            action=primary_file_action,
+                            src_path=to_display_path(src_f),
+                            dst_path=to_display_path(dst_f),
+                            src_rel=f"{pdir.rel_path}/{src_f.relative_to(Path(pdir.path)).as_posix()}",
+                            dst_rel=rel_f,
+                            file_size=fsize,
+                        )
+                    )
+            else:
+                operations.append(
+                    PlanOperation(
+                        item_type="dir",
+                        action="rename_dir",
+                        src_path=pdir.path,
+                        dst_path=to_display_path(dst_extras),
+                        src_rel=pdir.rel_path,
+                        dst_rel="Extras",
+                        file_size=pdir.size,
+                    )
+                )
+        elif root_changed:
+            if is_transfer_mode or merged_existing_show:
                 for src_f, dst_f, rel_f, fsize in expand_protected_dir_files(pdir, target_root):
                     operations.append(
                         PlanOperation(
@@ -542,8 +615,7 @@ def build_rename_plan(
                             file_size=fsize,
                         )
                     )
-        else:
-            for pdir in scan_result.protected_dirs:
+            else:
                 dst_dir = target_root / pdir.rel_path
                 operations.append(
                     PlanOperation(

@@ -298,4 +298,5 @@ async def preview_workspace(payload: PreviewRequest, request: Request) -> Execut
         item_overrides=payload.item_overrides,
         subtitle_bindings=payload.subtitle_bindings,
         extra_video_actions=payload.extra_video_actions,
+        protected_dir_actions=payload.protected_dir_actions,
     )

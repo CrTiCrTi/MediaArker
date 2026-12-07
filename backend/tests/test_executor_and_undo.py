@@ -240,3 +240,67 @@ def test_cyclic_swap_and_conflict_blocking(tmp_path: Path):
     )
     assert plan.can_execute is False
     assert any(i.code == "TARGET_EXISTS" and i.level == "error" for i in plan.issues)
+
+
+@pytest.mark.asyncio
+async def test_protected_dir_actions_skip_and_map_sps_to_extras_with_undo(tmp_path: Path):
+    """CDs/Scans skipped stay behind; SPs mapped to Extras/ for Jellyfin and restored on Undo."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    workspace = tmp_path / "lib"
+    raw_show = workspace / "86-不存在的战区-"
+    (raw_show / "CDs").mkdir(parents=True)
+    (raw_show / "Scans").mkdir()
+    (raw_show / "SPs").mkdir()
+    (raw_show / "[UHA] EIGHTY SIX 1.mkv").write_bytes(b"ep1")
+    (raw_show / "CDs" / "ost.flac").write_bytes(b"ost")
+    (raw_show / "Scans" / "booklet.jpg").write_bytes(b"jpg")
+    (raw_show / "SPs" / "NCOP01.mkv").write_bytes(b"ncop")
+
+    before = _snapshot_tree(workspace)
+
+    meta = MediaMetadata(
+        source="tmdb",
+        source_id="100565",
+        media_type="tv",
+        title="86-不存在的战区-",
+        year=2021,
+    )
+    cfg = AppConfig()
+    scan = scan_directory(raw_show)
+    parsed = [parse_media_filename(v.path, root_dir=raw_show) for v in scan.main_videos]
+
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        rename_root_folder=True,
+        protected_dir_actions={
+            str(raw_show / "CDs"): "skip",
+            str(raw_show / "Scans"): "skip",
+            str(raw_show / "SPs"): "extras",
+        },
+    )
+    assert plan.can_execute is True
+
+    res = await execute_rename_plan(plan, db)
+    assert res.status == "completed"
+
+    renamed_root = workspace / "86-不存在的战区- (2021)"
+    assert (renamed_root / "Season 1" / "[UHA] 86-不存在的战区- S01E01.mkv").read_bytes() == b"ep1"
+    # SPs mapped cleanly to Jellyfin-native Extras/
+    assert (renamed_root / "Extras" / "NCOP01.mkv").read_bytes() == b"ncop"
+    assert not (renamed_root / "SPs").exists()
+    # Skipped CDs & Scans remain untouched in original folder, NOT moved to target
+    assert not (renamed_root / "CDs").exists()
+    assert not (renamed_root / "Scans").exists()
+    assert (raw_show / "CDs" / "ost.flac").read_bytes() == b"ost"
+    assert (raw_show / "Scans" / "booklet.jpg").read_bytes() == b"jpg"
+
+    # Undo restores SPs/ and original video cleanly
+    undo_res = await execute_undo(res.batch_id, db)
+    assert undo_res.status == "undone"
+    assert not renamed_root.exists()
+    assert _snapshot_tree(workspace) == before

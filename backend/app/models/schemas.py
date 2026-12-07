@@ -73,6 +73,7 @@ class PreviewRequest(BaseModel):
     item_overrides: list[EpisodeOverride] = Field(default_factory=list)
     subtitle_bindings: list[SubtitleBinding] | None = None
     extra_video_actions: dict[str, Literal["ignore", "extras", "specials"]] | None = None
+    protected_dir_actions: dict[str, Literal["keep", "extras", "skip"]] | None = None
 
 
 class ExecuteJobRequest(BaseModel):

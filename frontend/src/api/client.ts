@@ -420,6 +420,7 @@ export const api = {
     item_overrides?: EpisodeOverride[]
     subtitle_bindings?: SubtitleBinding[] | null
     extra_video_actions?: Record<string, 'ignore' | 'extras' | 'specials'> | null
+    protected_dir_actions?: Record<string, 'keep' | 'extras' | 'skip'> | null
   }) =>
     request<ExecutionPlan>('/api/v1/workspace/preview', {
       method: 'POST',

@@ -402,23 +402,48 @@ function actionLabel(act: string): string {
         </div>
       </div>
 
-      <!-- Protected BD Dirs & Extra Videos Badges -->
-      <div v-if="protectedDirs.length || extraVideos.length" class="space-y-2 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div v-if="protectedDirs.length" class="flex flex-wrap items-center gap-2">
-          <span class="flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-            <ShieldCheck class="h-4 w-4" />
-            BD 随行保护目录（不参与正片改名，迁移时完整保留）：
-          </span>
-          <span
-            v-for="d in protectedDirs"
-            :key="d.path"
-            class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-mono text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-          >
-            {{ d.rel_path }}/ ({{ formatBytes(d.size) }})
-          </span>
+      <!-- Protected BD Dirs & Extra Videos Controls -->
+      <div v-if="protectedDirs.length || extraVideos.length" class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div v-if="protectedDirs.length" class="space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              <ShieldCheck class="h-4 w-4" />
+              BD 附带目录处理（避免干扰 Jellyfin 剧集识别）：
+            </span>
+            <button
+              class="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              @click="
+                protectedDirs.forEach((d) => {
+                  if (/^(cds?|scans?|booklets?|ost)$/i.test(d.name)) ws.protectedDirActions[d.path] = 'skip'
+                })
+              "
+            >
+              一键跳过 CDs / Scans
+            </button>
+          </div>
+          <div class="space-y-1.5">
+            <div
+              v-for="d in protectedDirs"
+              :key="d.path"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-xs dark:bg-slate-800/60"
+            >
+              <div class="flex items-center gap-2 font-mono">
+                <span class="font-semibold text-emerald-700 dark:text-emerald-300">{{ d.rel_path }}/</span>
+                <span class="text-slate-400">({{ formatBytes(d.size) }})</span>
+              </div>
+              <select
+                v-model="ws.protectedDirActions[d.path]"
+                class="rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+              >
+                <option value="keep">随行保留（原名）</option>
+                <option value="extras">改为 Extras/（Jellyfin 原生花絮）</option>
+                <option value="skip">跳过（留在原处不带走）</option>
+              </select>
+            </div>
+          </div>
         </div>
 
-        <div v-if="extraVideos.length" class="space-y-1.5 pt-2">
+        <div v-if="extraVideos.length" class="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
           <div class="text-xs font-semibold text-amber-700 dark:text-amber-400">
             识别到花絮 / 特典视频（{{ extraVideos.length }}）：
           </div>
