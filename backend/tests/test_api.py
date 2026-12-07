@@ -111,6 +111,8 @@ def test_api_end_to_end_scan_preview_execute_undo(tmp_path: Path, monkeypatch: p
 
 
 def test_fastapi_auto_serves_built_vue_spa(tmp_path: Path):
+    import re
+
     repo_root = Path(__file__).resolve().parents[2]
     dist_index = repo_root / "frontend" / "dist" / "index.html"
     if not dist_index.is_file():
@@ -122,6 +124,20 @@ def test_fastapi_auto_serves_built_vue_spa(tmp_path: Path):
         assert r.status_code == 200
         assert "MediaArker" in r.text
         assert '<div id="app"></div>' in r.text
+
+        # Verify built JS & CSS assets are served with valid browser MIME types (not text/plain!)
+        js_match = re.search(r'src="(/assets/[^"]+\.js)"', r.text)
+        css_match = re.search(r'href="(/assets/[^"]+\.css)"', r.text)
+        assert js_match is not None
+        assert css_match is not None
+
+        r_js = client.get(js_match.group(1))
+        assert r_js.status_code == 200
+        assert "javascript" in r_js.headers.get("content-type", "").lower()
+
+        r_css = client.get(css_match.group(1))
+        assert r_css.status_code == 200
+        assert "text/css" in r_css.headers.get("content-type", "").lower()
 
         # API routes still work alongside SPA fallback
         h = client.get("/api/v1/health")

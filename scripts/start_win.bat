@@ -39,5 +39,5 @@ if not exist "%VENV_DIR%\Scripts\python.exe" (
 echo [3/3] 正在启动 MediaArker 服务: http://127.0.0.1:%PORT%
 start "" "http://127.0.0.1:%PORT%"
 cd /d "%BACKEND_DIR%"
-"%VENV_DIR%\Scripts\uvicorn.exe" app.main:app --host 127.0.0.1 --port %PORT%
+"%VENV_DIR%\Scripts\uvicorn.exe" app.main:app --host 127.0.0.1 --port %PORT% --no-use-colors
 endlocal
