@@ -108,3 +108,23 @@ def test_api_end_to_end_scan_preview_execute_undo(tmp_path: Path, monkeypatch: p
         assert (show_dir / "[VCB-Studio] Frieren 01.mkv").exists()
         assert (show_dir / "[VCB-Studio] Frieren 02.mkv").exists()
         assert not renamed_dir.exists()
+
+
+def test_fastapi_auto_serves_built_vue_spa(tmp_path: Path):
+    repo_root = Path(__file__).resolve().parents[2]
+    dist_index = repo_root / "frontend" / "dist" / "index.html"
+    if not dist_index.is_file():
+        pytest.skip("frontend/dist not built")
+
+    app = create_app(config_dir=tmp_path / "config")
+    with TestClient(app) as client:
+        r = client.get("/")
+        assert r.status_code == 200
+        assert "MediaArker" in r.text
+        assert '<div id="app"></div>' in r.text
+
+        # API routes still work alongside SPA fallback
+        h = client.get("/api/v1/health")
+        assert h.status_code == 200
+        assert h.json()["status"] == "ok"
+
