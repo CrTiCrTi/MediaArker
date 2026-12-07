@@ -9,7 +9,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 
 from app.core.metadata.base import MediaMetadata, SearchCandidate
 from app.core.metadata.resolver import MetadataResolver
-from app.core.parser import parse_media_filename
+from app.core.parser import CJK_RE, _clean_title_from_folder, _infer_season_from_text, parse_media_filename
 from app.core.path_utils import assert_path_allowed
 from app.core.renamer.planner import ExecutionPlan, build_rename_plan
 from app.core.scanner import scan_directory
@@ -67,19 +67,40 @@ async def scan_workspace(payload: ScanRequest, request: Request) -> ScanResponse
         inferred_type = "movie"
 
     titles = [p.title for p in parsed if p.title]
-    inferred_title = Counter(titles).most_common(1)[0][0] if titles else resolved.name
+    file_title = Counter(titles).most_common(1)[0][0] if titles else ""
+    folder_title = (
+        ""
+        if _infer_season_from_text(resolved.name) is not None
+        else _clean_title_from_folder(resolved.name)
+    )
+
+    # Prefer CJK folder title (e.g. '86-不存在的战区-') over romanized/English rip title ('EIGHTY SIX')
+    if folder_title and CJK_RE.search(folder_title) and not CJK_RE.search(file_title):
+        inferred_title = folder_title
+    elif file_title:
+        inferred_title = file_title
+    else:
+        inferred_title = folder_title or resolved.name
+
     years = [p.year for p in parsed if p.year is not None]
     inferred_year = Counter(years).most_common(1)[0][0] if years else None
 
     candidates: list[SearchCandidate] = []
     if payload.auto_match_metadata and inferred_title:
         resolver = _build_resolver(request)
-        candidates = await resolver.search(
-            inferred_title,
-            media_type=inferred_type,
-            source="auto",
-            year=inferred_year,
-        )
+        query_order = [inferred_title]
+        for alt in (folder_title, file_title):
+            if alt and alt not in query_order:
+                query_order.append(alt)
+        for q in query_order:
+            candidates = await resolver.search(
+                q,
+                media_type=inferred_type,
+                source="auto",
+                year=inferred_year,
+            )
+            if candidates:
+                break
 
     return ScanResponse(
         scan=scan,
@@ -189,13 +210,18 @@ async def search_metadata(
     force_refresh: bool = False,
 ) -> list[SearchCandidate]:
     resolver = _build_resolver(request)
-    return await resolver.search(
-        query,
-        media_type=media_type,
-        source=source,
-        year=year,
-        force_refresh=force_refresh,
-    )
+    try:
+        return await resolver.search(
+            query,
+            media_type=media_type,
+            source=source,
+            year=year,
+            force_refresh=force_refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.get("/metadata/detail", response_model=MediaMetadata)

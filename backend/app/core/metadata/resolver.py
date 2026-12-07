@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from typing import Literal
@@ -13,6 +14,8 @@ from app.core.metadata.base import MediaMetadata, SearchCandidate
 from app.core.metadata.tmdb import TmdbClient
 from app.db.database import Database
 
+PV_NOISE_RE = re.compile(r"(?i)(?:特别\s*PV|\bPV\b|\bCM\b|预告|プロモーション|スペシャルPV|Teaser|Trailer)")
+
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
@@ -23,21 +26,46 @@ def _rank_candidates(
     candidates: list[SearchCandidate],
     year: int | None = None,
 ) -> list[SearchCandidate]:
+    """
+    Rank candidates balancing:
+      1. Direct title/original_title similarity
+      2. Provider's native search rank (preserves alias matches like 'EIGHTY SIX' -> '86 -不存在的战区-')
+      3. Year match & provider rating/popularity signal
+      4. Penalty for PV/CM/Trailer entries when searching for main shows
+    """
     q_norm = query.strip().lower()
     scored: list[tuple[float, SearchCandidate]] = []
-    for cand in candidates:
+    total = max(len(candidates), 1)
+
+    for idx, cand in enumerate(candidates):
         t1 = SequenceMatcher(None, q_norm, cand.title.strip().lower()).ratio()
         t2 = SequenceMatcher(None, q_norm, cand.original_title.strip().lower()).ratio()
         sim = max(t1, t2)
+
+        # Preserve provider's native relevance ordering (especially for alias matches)
+        provider_rank_bonus = 0.35 * (1.0 - idx / total)
+
+        # Quality signal: non-zero rating/popularity + known air year
+        quality_bonus = 0.0
+        if cand.score > 0:
+            quality_bonus += min(0.2, cand.score / 50.0)
+        if cand.year is not None:
+            quality_bonus += 0.08
+
         year_bonus = 0.0
         if year is not None and cand.year is not None:
             if cand.year == year:
-                year_bonus = 0.25
+                year_bonus = 0.3
             elif abs(cand.year - year) == 1:
                 year_bonus = 0.1
             else:
                 year_bonus = -0.15
-        final_score = round(sim + year_bonus, 4)
+
+        pv_penalty = 0.0
+        if PV_NOISE_RE.search(cand.title) or PV_NOISE_RE.search(cand.original_title):
+            pv_penalty = -0.6
+
+        final_score = round(sim + provider_rank_bonus + quality_bonus + year_bonus + pv_penalty, 4)
         updated = cand.model_copy(update={"score": final_score})
         scored.append((final_score, updated))
 
@@ -122,6 +150,7 @@ class MetadataResolver:
         year: int | None = None,
         force_refresh: bool = False,
     ) -> list[SearchCandidate]:
+        explicit_source = source != "auto"
         sources: list[Literal["tmdb", "bangumi"]]
         if source == "auto":
             sources = list(self.config.metadata.anime_source_priority)
@@ -133,7 +162,12 @@ class MetadataResolver:
 
         for src in sources:
             if src == "tmdb" and not self.config.metadata.tmdb_api_key:
+                if explicit_source:
+                    raise ValueError(
+                        "TMDB API Key 未配置，请先在「系统设置」填写 TMDB API Key，或切换至 Bangumi 搜索"
+                    )
                 continue
+
             cache_key = f"{src}:search:{media_type}:{query.strip().lower()}:{year or ''}:{lang}"
             cached = None if force_refresh else await self._cache_get(cache_key)
             if cached is not None:
@@ -144,7 +178,11 @@ class MetadataResolver:
                         items = await self.tmdb.search(query, media_type, year=year, language=lang)
                     else:
                         items = await self.bangumi.search(query, media_type, year=year)
-                except Exception:
+                except Exception as exc:
+                    if explicit_source:
+                        raise RuntimeError(
+                            f"{src.upper()} 搜索失败（请检查网络代理或密钥）：{exc}"
+                        ) from exc
                     items = []
                 if items:
                     await self._cache_set(
@@ -153,7 +191,6 @@ class MetadataResolver:
                         json.dumps([x.model_dump(mode="json") for x in items], ensure_ascii=False),
                     )
             all_candidates.extend(items)
-            # In auto mode, stop once primary source returns strong candidates
             if source == "auto" and items:
                 break
 
@@ -168,6 +205,9 @@ class MetadataResolver:
         seasons: list[int] | None = None,
         force_refresh: bool = False,
     ) -> MediaMetadata:
+        if source == "tmdb" and not self.config.metadata.tmdb_api_key:
+            raise ValueError("TMDB API Key 未配置，请在「系统设置」填写 TMDB API Key")
+
         lang = self.config.metadata.preferred_language
         seasons_key = ",".join(str(s) for s in sorted(set(seasons))) if seasons else "default"
         cache_key = f"{source}:detail:{media_type}:{source_id}:{seasons_key}:{lang}"

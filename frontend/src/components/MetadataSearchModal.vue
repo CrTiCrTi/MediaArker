@@ -2,6 +2,9 @@
 import { ref, watch } from 'vue'
 import { Hash, Search, X } from 'lucide-vue-next'
 import { api, type MediaMetadata, type SearchCandidate } from '../api/client'
+import { useSettingsStore } from '../stores/settings'
+
+const settingsStore = useSettingsStore()
 
 const props = defineProps<{
   open: boolean
@@ -29,6 +32,8 @@ watch(
     if (val) {
       query.value = props.initialQuery || ''
       mediaType.value = props.initialMediaType || 'tv'
+      // Default to Bangumi if TMDB API Key is not configured yet
+      source.value = settingsStore.config?.metadata.tmdb_api_key ? 'tmdb' : 'bangumi'
       results.value = []
       error.value = null
     }

@@ -159,3 +159,69 @@ async def test_resolver_sqlite_cache_and_config_secret_masking(tmp_path: Path):
         "葬送的芙莉莲", media_type="tv", source="tmdb", year=2023, force_refresh=True
     )
     assert hit_count == 2
+
+
+@pytest.mark.asyncio
+async def test_rank_candidates_penalizes_pv_and_explicit_tmdb_without_key_errors(tmp_path: Path):
+    from app.core.metadata.base import SearchCandidate
+    from app.core.metadata.resolver import _rank_candidates
+
+    # Simulate exact Bangumi response for query "EIGHTY SIX"
+    raw = [
+        SearchCandidate(
+            source="bangumi",
+            source_id="331887",
+            media_type="tv",
+            title="86 -不存在的战区- 第2部分",
+            original_title="86―エイティシックス― 第2クール",
+            year=2021,
+            score=8.0,
+        ),
+        SearchCandidate(
+            source="bangumi",
+            source_id="663762",
+            media_type="tv",
+            title="《机动战士高达 Eight》特别PV",
+            original_title="「機動戦士ガンダムエイト」スペシャルPV",
+            year=None,
+            score=0.0,
+        ),
+    ]
+    ranked = _rank_candidates("EIGHTY SIX", raw)
+    assert ranked[0].source_id == "331887"
+
+    # Explicit TMDB search with no API key must raise a clear error instead of returning []
+    db = Database(tmp_path / "err.db")
+    await db.init()
+    cfg = AppConfig()
+    cfg.metadata.tmdb_api_key = ""
+    resolver = MetadataResolver(cfg, db)
+    with pytest.raises(ValueError, match="TMDB API Key 未配置"):
+        await resolver.search("86-不存在的战区-", source="tmdb")
+
+
+def test_scan_prefers_cjk_folder_title_over_english_rip_filename(tmp_path: Path):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+
+    show_dir = tmp_path / "86-不存在的战区-"
+    show_dir.mkdir()
+    (show_dir / "[UHA-WINGS&VCB-Studio] EIGHTY SIX 1.mkv").write_bytes(b"ep1")
+    (show_dir / "[UHA-WINGS&VCB-Studio] EIGHTY SIX 2.mkv").write_bytes(b"ep2")
+
+    app = create_app(config_dir=tmp_path / "cfg")
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/workspace/scan",
+            json={"root_dir": str(show_dir), "auto_match_metadata": False},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["inferred_title"] == "86-不存在的战区"
+
+        # Explicit TMDB search without key returns HTTP 400 with clear Chinese message
+        s_resp = client.get(
+            "/api/v1/metadata/search",
+            params={"query": "86-不存在的战区-", "source": "tmdb"},
+        )
+        assert s_resp.status_code == 400
+        assert "TMDB API Key" in s_resp.json()["detail"]
