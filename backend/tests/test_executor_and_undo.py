@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from app.config import AppConfig
+from app.core.metadata.base import MediaMetadata
+from app.core.migrator.executor import execute_rename_plan, two_phase_rename_batch
+from app.core.parser import parse_media_filename
+from app.core.renamer.planner import build_rename_plan
+from app.core.scanner import scan_directory
+from app.core.undo import execute_undo, preview_undo
+from app.db.database import Database
+
+
+def _snapshot_tree(root: Path) -> dict[str, bytes | None]:
+    """Capture exact on-disk relative paths (exact casing!) and file contents."""
+    snap: dict[str, bytes | None] = {}
+
+    def _walk(curr: Path, prefix: str) -> None:
+        for name in sorted(os.listdir(curr)):
+            rel = f"{prefix}/{name}" if prefix else name
+            full = curr / name
+            if full.is_dir():
+                snap[f"{rel}/"] = None
+                _walk(full, rel)
+            else:
+                snap[rel] = full.read_bytes()
+
+    _walk(root, "")
+    return snap
+
+
+@pytest.mark.asyncio
+async def test_chained_episode_offset_no_overwrite_and_undo(tmp_path: Path):
+    """Chain offset (02->01, 03->02, 04->03) must never overwrite files and must Undo 100%."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    season_dir = tmp_path / "Show" / "Season 1"
+    season_dir.mkdir(parents=True)
+    (season_dir / "Show S01E02.mkv").write_bytes(b"payload-from-ep02")
+    (season_dir / "Show S01E03.mkv").write_bytes(b"payload-from-ep03")
+    (season_dir / "Show S01E04.mkv").write_bytes(b"payload-from-ep04")
+
+    before = _snapshot_tree(tmp_path / "Show")
+
+    meta = MediaMetadata(source="tmdb", source_id="1", media_type="tv", title="Show", year=2024)
+    cfg = AppConfig()
+    scan = scan_directory(season_dir)
+    parsed = [
+        parse_media_filename(v.path, root_dir=season_dir, sibling_video_count=len(scan.main_videos))
+        for v in scan.main_videos
+    ]
+
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        keep_in_current_folder=True,
+        episode_offset=-1,
+    )
+    assert plan.can_execute is True
+
+    res = await execute_rename_plan(plan, db)
+    assert res.status == "completed"
+
+    # Verify chained offset preserved exact contents with zero overwrite
+    assert (season_dir / "Show S01E01.mkv").read_bytes() == b"payload-from-ep02"
+    assert (season_dir / "Show S01E02.mkv").read_bytes() == b"payload-from-ep03"
+    assert (season_dir / "Show S01E03.mkv").read_bytes() == b"payload-from-ep04"
+    assert not (season_dir / "Show S01E04.mkv").exists()
+
+    # One-click Undo must restore original filenames and contents without collision
+    undo_prev = await preview_undo(res.batch_id, db)
+    assert undo_prev.can_undo is True
+    undo_res = await execute_undo(res.batch_id, db)
+    assert undo_res.status == "undone"
+
+    assert _snapshot_tree(tmp_path / "Show") == before
+
+
+@pytest.mark.asyncio
+async def test_case_only_directory_rename_and_undo(tmp_path: Path):
+    """Case-only rename (season 1 -> Season 1) must succeed cleanly and restore exact casing on Undo."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    show_root = tmp_path / "86-不存在的战区- (2021)"
+    lower_season = show_root / "season 1"
+    lower_season.mkdir(parents=True)
+    (lower_season / "[UHA] 86 - 01.mkv").write_bytes(b"ep01-data")
+
+    before = _snapshot_tree(show_root)
+
+    meta = MediaMetadata(
+        source="tmdb",
+        source_id="100",
+        media_type="tv",
+        title="86-不存在的战区-",
+        year=2021,
+    )
+    cfg = AppConfig()
+    scan = scan_directory(show_root)
+    parsed = [parse_media_filename(v.path, root_dir=show_root) for v in scan.main_videos]
+
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        rename_root_folder=False,
+    )
+    assert plan.can_execute is True
+
+    res = await execute_rename_plan(plan, db)
+    assert res.status == "completed"
+
+    # Verify actual on-disk directory casing became "Season 1"
+    assert "Season 1" in os.listdir(show_root)
+    assert "season 1" not in os.listdir(show_root)
+    assert (show_root / "Season 1" / "[UHA] 86-不存在的战区- S01E01.mkv").read_bytes() == b"ep01-data"
+
+    # Undo must restore exact lowercase "season 1" and original filename
+    undo_res = await execute_undo(res.batch_id, db)
+    assert undo_res.status == "undone"
+    assert "season 1" in os.listdir(show_root)
+    assert _snapshot_tree(show_root) == before
+
+
+@pytest.mark.asyncio
+async def test_full_bd_directory_rename_and_100_percent_undo(tmp_path: Path):
+    """Full BD show directory rename (with protected BD dirs + subtitles) + 100% tree Undo."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    workspace = tmp_path / "library"
+    raw_show = workspace / "[UHA-WINGS&VCB-Studio] 86 BD"
+    (raw_show / "season 1").mkdir(parents=True)
+    (raw_show / "Extras").mkdir()
+    (raw_show / "Fonts").mkdir()
+    (raw_show / "CDs").mkdir()
+
+    (raw_show / "season 1" / "【UHA-WINGS&VCB-Studio】 86 - 01.mkv").write_bytes(b"v1")
+    (raw_show / "season 1" / "【UHA-WINGS&VCB-Studio】 86 - 01.zh-Hans.ass").write_bytes(b"s1")
+    (raw_show / "season 1" / "【UHA-WINGS&VCB-Studio】 86 - 02.mkv").write_bytes(b"v2")
+    (raw_show / "Extras" / "PV01.mkv").write_bytes(b"pv1")
+    (raw_show / "Fonts" / "SourceHan.ttf").write_bytes(b"font")
+    (raw_show / "CDs" / "OST.flac").write_bytes(b"ost")
+
+    before = _snapshot_tree(workspace)
+
+    meta = MediaMetadata(
+        source="tmdb",
+        source_id="100565",
+        media_type="tv",
+        title="86-不存在的战区-",
+        original_title="86-エイティシックス-",
+        year=2021,
+    )
+    cfg = AppConfig()
+    scan = scan_directory(raw_show)
+    parsed = [
+        parse_media_filename(v.path, root_dir=raw_show, sibling_video_count=len(scan.main_videos))
+        for v in scan.main_videos
+    ]
+
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        rename_root_folder=True,
+    )
+    assert plan.can_execute is True
+
+    res = await execute_rename_plan(plan, db)
+    assert res.status == "completed"
+
+    renamed_root = workspace / "86-不存在的战区- (2021)"
+    assert renamed_root.is_dir()
+    assert not raw_show.exists()
+    assert (
+        renamed_root / "Season 1" / "[UHA-WINGS&VCB-Studio] 86-不存在的战区- S01E01.mkv"
+    ).read_bytes() == b"v1"
+    assert (
+        renamed_root / "Season 1" / "[UHA-WINGS&VCB-Studio] 86-不存在的战区- S01E01.zh-Hans.ass"
+    ).read_bytes() == b"s1"
+    assert (
+        renamed_root / "Season 1" / "[UHA-WINGS&VCB-Studio] 86-不存在的战区- S01E02.mkv"
+    ).read_bytes() == b"v2"
+    # Protected BD dirs moved intact
+    assert (renamed_root / "Extras" / "PV01.mkv").read_bytes() == b"pv1"
+    assert (renamed_root / "Fonts" / "SourceHan.ttf").read_bytes() == b"font"
+    assert (renamed_root / "CDs" / "OST.flac").read_bytes() == b"ost"
+    # Zero clutter (.nfo / .jpg / .mp3)
+    all_files = [p.suffix.lower() for p in renamed_root.rglob("*") if p.is_file()]
+    assert ".nfo" not in all_files
+    assert ".jpg" not in all_files
+    assert ".mp3" not in all_files
+
+    # Execute Undo and assert 100% restoration
+    undo_res = await execute_undo(res.batch_id, db)
+    assert undo_res.status == "undone"
+    assert not renamed_root.exists()
+    assert _snapshot_tree(workspace) == before
+
+
+def test_cyclic_swap_and_conflict_blocking(tmp_path: Path):
+    # Direct cyclic swap test
+    a = tmp_path / "A.mkv"
+    b = tmp_path / "B.mkv"
+    a.write_bytes(b"aaa")
+    b.write_bytes(b"bbb")
+    two_phase_rename_batch([(a, b), (b, a)])
+    assert a.read_bytes() == b"bbb"
+    assert b.read_bytes() == b"aaa"
+
+    # External conflict detection blocks execution
+    show = tmp_path / "conflict_show"
+    show.mkdir()
+    (show / "ep01.mkv").write_bytes(b"new")
+    existing_target = show / "Demo S01E01.mkv"
+    existing_target.write_bytes(b"existing-external")
+
+    meta = MediaMetadata(source="tmdb", source_id="1", media_type="tv", title="Demo", year=2024)
+    cfg = AppConfig()
+    scan = scan_directory(show)
+    # Only plan to rename ep01.mkv -> Demo S01E01.mkv (which already exists externally!)
+    parsed = [parse_media_filename(show / "ep01.mkv", root_dir=show, sibling_video_count=2)]
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        keep_in_current_folder=True,
+    )
+    assert plan.can_execute is False
+    assert any(i.code == "TARGET_EXISTS" and i.level == "error" for i in plan.issues)

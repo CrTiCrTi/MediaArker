@@ -50,3 +50,6 @@ desktop.ini
 # === Local Test Media ===
 test_media/
 samples/
+
+# === Local Dev Notes ===
+md/DEV_ENV.md

@@ -1,0 +1,1 @@
+"""MediaArker backend application package."""

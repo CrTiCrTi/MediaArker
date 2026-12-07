@@ -1,0 +1,71 @@
+network:
+  proxy: "" # 支持 http://, https://, socks5://，如 http://127.0.0.1:7890，留空直连
+  timeout: 15
+
+metadata:
+  tmdb_api_key: ""
+  bangumi_token: ""
+  preferred_language: "zh-CN"
+  language_fallback: ["zh-CN", "zh-TW", "ja", "en"]
+  anime_source_priority: ["tmdb", "bangumi"]
+  cache_ttl_days: 7
+
+paths:
+  presets:
+    - name: "SSD 追番目录"
+      path: "/ssd"
+      role: "source"
+    - name: "HDD 动漫归档"
+      path: "/hdd/Anime"
+      role: "target"
+    - name: "HDD 电影归档"
+      path: "/hdd/Movies"
+      role: "target"
+    - name: "HDD 剧集归档"
+      path: "/hdd/TV"
+      role: "target"
+
+renamer:
+  active_profile: "default"
+  profiles:
+    default:
+      label: "标准无集标题（默认）"
+      tv_folder_template: "{title} ({year})"
+      season_folder_template: "Season {season}"
+      specials_folder_name: "Specials"
+      episode_filename_template: "[{subgroup}] {title} S{season:02d}E{episode:02d}"
+      movie_folder_template: "{title} ({year})"
+      movie_filename_template: "{title} ({year})"
+    with_ep_title:
+      label: "带单集标题"
+      tv_folder_template: "{title} ({year})"
+      season_folder_template: "Season {season}"
+      specials_folder_name: "Specials"
+      episode_filename_template: "[{subgroup}] {title} S{season:02d}E{episode:02d} - {episode_title}"
+      movie_folder_template: "{title} ({year})"
+      movie_filename_template: "{title} ({year})"
+  normalize_brackets: true
+  max_filename_bytes: 220
+  forbidden_char_mode: "unicode" # unicode | space | remove
+  exclude_folder_regex: "(?i)^(CDs?|Scans?|Fonts?|Menus?|Extras?|Bonus|SPs?|NCOP.*|NCED.*|PV.*|CM.*|Trailers?|Booklets?|OST|BDMV)$"
+  custom_regex_rules: []
+
+subtitle:
+  simplified_suffix: ".zh-Hans"
+  traditional_suffix: ".zh-Hant"
+  add_default_to_simplified: false
+  convert_to_utf8: true
+  keep_languages: ["zh-Hans", "zh-Hant"]
+  keep_undo_backups_batches: 30
+
+migration:
+  verify_mode: "size" # size | fast_hash | full_hash
+  merge_existing_show_folder: true
+  clean_empty_source_dirs: true
+  ignore_junk_when_cleaning: [".DS_Store", "Thumbs.db", "desktop.ini"]
+
+jellyfin:
+  enabled: false
+  url: ""
+  api_key: ""
+  auto_refresh_after_job: true

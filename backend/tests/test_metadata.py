@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app.config import SECRET_MASK, AppConfig, ConfigManager
+from app.core.metadata.bangumi import BangumiClient
+from app.core.metadata.resolver import MetadataResolver
+from app.core.metadata.tmdb import TmdbClient
+from app.db.database import Database
+
+
+@pytest.mark.asyncio
+async def test_tmdb_language_fallback_and_detail():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.url.path}?{request.url.query.decode()}")
+        if request.url.path == "/3/tv/100":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 100,
+                    "name": "OriginalJP",
+                    "original_name": "OriginalJP",
+                    "first_air_date": "2021-04-11",
+                    "seasons": [{"season_number": 1}],
+                    "translations": {
+                        "translations": [
+                            {"iso_639_1": "zh", "iso_3166_1": "TW", "data": {"name": "86－不存在的戰區－"}},
+                            {"iso_639_1": "en", "iso_3166_1": "US", "data": {"name": "86 EIGHTY-SIX"}},
+                        ]
+                    },
+                },
+            )
+        if request.url.path == "/3/tv/100/season/1":
+            lang = request.url.params.get("language")
+            if lang == "zh-CN":
+                return httpx.Response(
+                    200,
+                    json={"episodes": [{"episode_number": 1, "name": "第 1 集", "air_date": "2021-04-11"}]},
+                )
+            return httpx.Response(
+                200,
+                json={"episodes": [{"episode_number": 1, "name": "送葬者", "air_date": "2021-04-11"}]},
+            )
+        return httpx.Response(404)
+
+    client = TmdbClient(
+        api_key="test-key",
+        language_fallback=["zh-CN", "zh-TW", "ja", "en"],
+        transport=httpx.MockTransport(handler),
+    )
+    meta = await client.get_detail("100", media_type="tv", seasons=[1])
+    assert meta.title == "86－不存在的戰區－"
+    assert meta.year == 2021
+    ep1 = meta.get_episode(1, 1)
+    assert ep1 is not None
+    assert ep1.title == "送葬者"
+
+
+@pytest.mark.asyncio
+async def test_bangumi_prequel_chain_year_tracing_and_cycle_guard():
+    subjects = {
+        "300": {"id": 300, "name": "Show S3", "name_cn": "测试番剧 第三季", "date": "2025-04-01"},
+        "200": {"id": 200, "name": "Show S2", "name_cn": "测试番剧 第二季", "date": "2023-04-01"},
+        "100": {"id": 100, "name": "Show S1", "name_cn": "测试番剧", "date": "2021-04-01"},
+    }
+    relations = {
+        "300": [{"id": 200, "type": 2, "relation": "前传"}],
+        "200": [{"id": 100, "type": 2, "relation": "前传"}],
+        # Deliberate cycle back to 300 to test cycle guard
+        "100": [{"id": 300, "type": 2, "relation": "前传"}],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/relations"):
+            sid = path.split("/")[-2]
+            return httpx.Response(200, json=relations.get(sid, []))
+        if path.startswith("/v0/subjects/"):
+            sid = path.split("/")[-1]
+            return httpx.Response(200, json=subjects[sid])
+        if path == "/v0/episodes":
+            return httpx.Response(
+                200,
+                json={"data": [{"ep": 1, "sort": 1, "name": "EP1", "name_cn": "序章"}]},
+            )
+        return httpx.Response(404)
+
+    client = BangumiClient(transport=httpx.MockTransport(handler))
+    meta = await client.get_detail("300", media_type="tv", season=3)
+    assert meta.title == "测试番剧 第三季"
+    assert meta.year == 2021  # Traced back to Season 1!
+    ep1 = meta.get_episode(3, 1)
+    assert ep1 is not None and ep1.title == "序章"
+
+
+@pytest.mark.asyncio
+async def test_resolver_sqlite_cache_and_config_secret_masking(tmp_path: Path):
+    cfg_mgr = ConfigManager(config_dir=tmp_path / "cfg")
+    cfg = cfg_mgr.load()
+    cfg.metadata.tmdb_api_key = "real-secret-tmdb-key"
+    cfg_mgr.save(cfg)
+
+    # Masking check: updating with masked key must keep original secret intact
+    masked = cfg_mgr.get().masked()
+    assert masked.metadata.tmdb_api_key == SECRET_MASK
+    masked.network.proxy = "http://127.0.0.1:7890"
+    cfg_mgr.update(masked)
+    reloaded = cfg_mgr.load()
+    assert reloaded.metadata.tmdb_api_key == "real-secret-tmdb-key"
+    assert reloaded.network.proxy == "http://127.0.0.1:7890"
+
+    # SQLite WAL + metadata cache hit test
+    db = Database(tmp_path / "cfg" / "mediaarker.db")
+    await db.init()
+    async with db.connection() as conn:
+        cur = await conn.execute("PRAGMA journal_mode;")
+        mode = (await cur.fetchone())[0]
+        assert mode.lower() == "wal"
+
+    hit_count = 0
+
+    def tmdb_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal hit_count
+        hit_count += 1
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "id": 42,
+                        "name": "葬送的芙莉莲",
+                        "original_name": "葬送のフリーレン",
+                        "first_air_date": "2023-09-29",
+                        "popularity": 100.0,
+                    }
+                ]
+            },
+        )
+
+    resolver = MetadataResolver(
+        reloaded,
+        db,
+        tmdb_transport=httpx.MockTransport(tmdb_handler),
+    )
+
+    first = await resolver.search("葬送的芙莉莲", media_type="tv", source="tmdb", year=2023)
+    second = await resolver.search("葬送的芙莉莲", media_type="tv", source="tmdb", year=2023)
+    assert len(first) == 1 and first[0].source_id == "42"
+    assert len(second) == 1 and second[0].source_id == "42"
+    assert hit_count == 1  # Second call served directly from SQLite cache!
+
+    # Force refresh bypasses cache
+    await resolver.search(
+        "葬送的芙莉莲", media_type="tv", source="tmdb", year=2023, force_refresh=True
+    )
+    assert hit_count == 2
