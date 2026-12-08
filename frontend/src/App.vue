@@ -43,10 +43,10 @@ const navItems: { key: TabKey; label: string; icon: typeof Wand2 }[] = [
 </script>
 
 <template>
-  <div class="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+  <div class="flex h-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
     <!-- Collapsible Left Sidebar -->
     <aside
-      class="flex shrink-0 flex-col border-r border-slate-200 bg-white transition-all duration-200 dark:border-slate-800 dark:bg-slate-900"
+      class="flex h-full shrink-0 flex-col border-r border-slate-200 bg-white transition-all duration-200 dark:border-slate-800 dark:bg-slate-900"
       :class="sidebarCollapsed ? 'w-16' : 'w-56'"
     >
       <div
