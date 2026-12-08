@@ -116,6 +116,25 @@ async function executePlan() {
   }
 }
 
+const allSubsKept = computed(
+  () => ws.subtitleBindings.length > 0 && ws.subtitleBindings.every((s) => s.keep),
+)
+const allSubsDefault = computed(
+  () => ws.subtitleBindings.length > 0 && ws.subtitleBindings.every((s) => s.add_default),
+)
+
+function setAllSubKeep(val: boolean) {
+  for (const sb of ws.subtitleBindings) sb.keep = val
+}
+
+function setAllSubDefault(val: boolean) {
+  for (const sb of ws.subtitleBindings) sb.add_default = val
+}
+
+function setAllSubLanguage(lang: 'zh-Hans' | 'zh-Hant' | 'unknown') {
+  for (const sb of ws.subtitleBindings) sb.language = lang
+}
+
 function applyCompanionPreset(preset: 'main_only' | 'jellyfin_best' | 'all_extras' | 'keep_all') {
   for (const d of protectedDirs.value) {
     if (preset === 'main_only') {
@@ -669,6 +688,32 @@ function actionLabel(act: string): string {
           >
             一键仅留简体
           </button>
+          <span class="h-4 w-px bg-slate-200 dark:bg-slate-700" />
+          <button
+            class="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-950"
+            @click="setAllSubLanguage('zh-Hans')"
+          >
+            全部 .zh-Hans
+          </button>
+          <button
+            class="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-950"
+            @click="setAllSubLanguage('zh-Hant')"
+          >
+            全部 .zh-Hant
+          </button>
+          <button
+            class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            @click="setAllSubLanguage('unknown')"
+          >
+            清除语言标签
+          </button>
+          <span class="h-4 w-px bg-slate-200 dark:bg-slate-700" />
+          <button
+            class="rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-950"
+            @click="setAllSubDefault(!allSubsDefault)"
+          >
+            {{ allSubsDefault ? '全部取消 .default' : '全部勾选 .default' }}
+          </button>
         </div>
 
         <button
@@ -734,11 +779,31 @@ function actionLabel(act: string): string {
         <table v-else class="w-full text-left text-xs">
           <thead class="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/50">
             <tr>
-              <th class="px-3 py-2.5 w-12 text-center">保留</th>
+              <th class="px-3 py-2.5 w-16 text-center">
+                <label class="inline-flex cursor-pointer items-center gap-1">
+                  <input
+                    type="checkbox"
+                    :checked="allSubsKept"
+                    class="rounded text-indigo-600"
+                    @change="setAllSubKeep(($event.target as HTMLInputElement).checked)"
+                  />
+                  <span>保留</span>
+                </label>
+              </th>
               <th class="px-3 py-2.5">字幕文件</th>
               <th class="px-3 py-2.5 w-32">编码 / 转码</th>
               <th class="px-3 py-2.5 w-28">语言标签</th>
-              <th class="px-3 py-2.5 w-20 text-center">.default</th>
+              <th class="px-3 py-2.5 w-24 text-center">
+                <label class="inline-flex cursor-pointer items-center gap-1">
+                  <input
+                    type="checkbox"
+                    :checked="allSubsDefault"
+                    class="rounded text-indigo-600"
+                    @change="setAllSubDefault(($event.target as HTMLInputElement).checked)"
+                  />
+                  <span>.default</span>
+                </label>
+              </th>
               <th class="px-3 py-2.5">绑定目标视频</th>
             </tr>
           </thead>
