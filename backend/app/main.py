@@ -114,7 +114,10 @@ def create_app(
                 and candidate.is_relative_to(resolved_static.resolve())
             ):
                 return FileResponse(str(candidate))
-            return FileResponse(str(index_html))
+            return FileResponse(
+                str(index_html),
+                headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+            )
 
     return app
 
