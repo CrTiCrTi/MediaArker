@@ -534,20 +534,6 @@ def build_rename_plan(
     pdir_rel_map = {k: v for k, v in (protected_dir_actions or {}).items()}
     root_changed = normalize_case_key(target_root) != normalize_case_key(source_root)
 
-    # Count how many sources will target target_root/Extras so we merge files cleanly if >1
-    extras_target_count = 0
-    for pdir in scan_result.protected_dirs:
-        p_act = pdir_action_map.get(
-            normalize_case_key(pdir.path),
-            pdir_rel_map.get(pdir.rel_path, "keep"),
-        )
-        if p_act == "extras" or (p_act == "keep" and pdir.rel_path.lower() == "extras"):
-            extras_target_count += 1
-    if any(v == "extras" for v in (extra_video_actions or {}).values()):
-        extras_target_count += 1
-    if any(v == "extras" for v in (attachment_actions or {}).values()):
-        extras_target_count += 1
-
     for pdir in scan_result.protected_dirs:
         p_act = pdir_action_map.get(
             normalize_case_key(pdir.path),
@@ -557,17 +543,24 @@ def build_rename_plan(
             continue
 
         if p_act == "extras":
-            dst_extras = target_root / "Extras"
-            if normalize_case_key(pdir.path) == normalize_case_key(dst_extras):
-                if pdir.name != "Extras":
+            # Keep original folder name inside Extras/ (e.g. CDs -> Extras/CDs, SPs -> Extras/SPs),
+            # while avoiding Extras/Extras when the folder is already named Extras.
+            if pdir.name.lower() == "extras":
+                dest_rel_prefix = "Extras"
+            else:
+                dest_rel_prefix = f"Extras/{pdir.rel_path}"
+
+            dst_dir = target_root / Path(dest_rel_prefix)
+            if normalize_case_key(pdir.path) == normalize_case_key(dst_dir):
+                if pdir.name != dst_dir.name:
                     operations.append(
                         PlanOperation(
                             item_type="dir",
                             action="rename_dir",
                             src_path=pdir.path,
-                            dst_path=to_display_path(dst_extras),
+                            dst_path=to_display_path(dst_dir),
                             src_rel=pdir.rel_path,
-                            dst_rel="Extras",
+                            dst_rel=dest_rel_prefix,
                             file_size=pdir.size,
                         )
                     )
@@ -576,12 +569,11 @@ def build_rename_plan(
             needs_file_expand = (
                 is_transfer_mode
                 or merged_existing_show
-                or extras_target_count > 1
-                or safe_exists(dst_extras)
+                or safe_exists(dst_dir)
             )
             if needs_file_expand:
                 for src_f, dst_f, rel_f, fsize in expand_protected_dir_files(
-                    pdir, target_root, dest_rel_prefix="Extras"
+                    pdir, target_root, dest_rel_prefix=dest_rel_prefix
                 ):
                     operations.append(
                         PlanOperation(
@@ -600,9 +592,9 @@ def build_rename_plan(
                         item_type="dir",
                         action="rename_dir",
                         src_path=pdir.path,
-                        dst_path=to_display_path(dst_extras),
+                        dst_path=to_display_path(dst_dir),
                         src_rel=pdir.rel_path,
-                        dst_rel="Extras",
+                        dst_rel=dest_rel_prefix,
                         file_size=pdir.size,
                     )
                 )

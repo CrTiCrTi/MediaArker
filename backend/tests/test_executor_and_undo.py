@@ -290,8 +290,8 @@ async def test_protected_dir_actions_skip_and_map_sps_to_extras_with_undo(tmp_pa
 
     renamed_root = workspace / "86-不存在的战区- (2021)"
     assert (renamed_root / "Season 1" / "[UHA] 86-不存在的战区- S01E01.mkv").read_bytes() == b"ep1"
-    # SPs mapped cleanly to Jellyfin-native Extras/
-    assert (renamed_root / "Extras" / "NCOP01.mkv").read_bytes() == b"ncop"
+    # SPs moved into Extras/SPs/ preserving original subfolder structure
+    assert (renamed_root / "Extras" / "SPs" / "NCOP01.mkv").read_bytes() == b"ncop"
     assert not (renamed_root / "SPs").exists()
     # Skipped CDs & Scans remain untouched in original folder, NOT moved to target
     assert not (renamed_root / "CDs").exists()
@@ -402,8 +402,8 @@ async def test_all_to_extras_merges_dirs_and_attachments_cleanly_with_undo(tmp_p
     assert res.status == "completed"
 
     renamed_root = workspace / "86-不存在的战区- (2021)"
-    assert (renamed_root / "Extras" / "NCOP.mkv").read_bytes() == b"ncop"
-    assert (renamed_root / "Extras" / "OST.flac").read_bytes() == b"ost"
+    assert (renamed_root / "Extras" / "SPs" / "NCOP.mkv").read_bytes() == b"ncop"
+    assert (renamed_root / "Extras" / "CDs" / "OST.flac").read_bytes() == b"ost"
     assert (renamed_root / "Extras" / "[UHA] EIGHTY SIX [Fonts].7z").read_bytes() == b"fonts"
 
     undo_res = await execute_undo(res.batch_id, db)

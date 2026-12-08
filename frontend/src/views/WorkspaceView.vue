@@ -540,7 +540,7 @@ function actionLabel(act: string): string {
                 class="rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
               >
                 <option value="keep">随行保留（原名）</option>
-                <option value="extras">改为 Extras/（Jellyfin 原生花絮）</option>
+                <option value="extras">移入 Extras/{{ d.name }}/（保留原结构）</option>
                 <option value="skip">跳过（留在原处不带走）</option>
               </select>
             </div>
