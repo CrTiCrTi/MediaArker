@@ -779,8 +779,8 @@ function actionLabel(act: string): string {
         <table v-else class="w-full text-left text-xs">
           <thead class="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/50">
             <tr>
-              <th class="px-3 py-2.5 w-16 text-center">
-                <label class="inline-flex cursor-pointer items-center gap-1">
+              <th class="px-3 py-2.5 w-20 text-center whitespace-nowrap">
+                <label class="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap">
                   <input
                     type="checkbox"
                     :checked="allSubsKept"
@@ -791,10 +791,10 @@ function actionLabel(act: string): string {
                 </label>
               </th>
               <th class="px-3 py-2.5">字幕文件</th>
-              <th class="px-3 py-2.5 w-32">编码 / 转码</th>
-              <th class="px-3 py-2.5 w-28">语言标签</th>
-              <th class="px-3 py-2.5 w-24 text-center">
-                <label class="inline-flex cursor-pointer items-center gap-1">
+              <th class="px-3 py-2.5 w-32 whitespace-nowrap">编码 / 转码</th>
+              <th class="px-3 py-2.5 w-28 whitespace-nowrap">语言标签</th>
+              <th class="px-3 py-2.5 w-28 text-center whitespace-nowrap">
+                <label class="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap">
                   <input
                     type="checkbox"
                     :checked="allSubsDefault"
