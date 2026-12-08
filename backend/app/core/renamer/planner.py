@@ -248,7 +248,7 @@ def build_rename_plan(
             check_dirs.insert(0, target_root)
         for d in check_dirs:
             actual = _find_case_different_existing_dir(d)
-            if actual is not None:
+            if actual is not None and is_case_only_rename(actual, d):
                 key = normalize_case_key(actual)
                 if key not in dir_case_renames:
                     dir_case_renames[key] = PlanOperation(
