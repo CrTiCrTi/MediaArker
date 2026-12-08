@@ -1,9 +1,6 @@
 services:
   mediaarker:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-    image: mediaarker:latest
+    image: ghcr.io/crticrti/mediaarker:latest
     container_name: mediaarker
     restart: unless-stopped
     ports:
