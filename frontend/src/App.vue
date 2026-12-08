@@ -53,22 +53,22 @@ const navItems: { key: TabKey; label: string; icon: typeof Wand2 }[] = [
         class="flex items-center border-b border-slate-200 py-4 dark:border-slate-800"
         :class="sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'"
       >
-        <div class="flex items-center gap-2.5 overflow-hidden">
+        <div v-if="!sidebarCollapsed" class="flex items-center gap-2.5 overflow-hidden">
           <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm">
             <Film class="h-4 w-4" />
           </div>
-          <div v-if="!sidebarCollapsed" class="truncate">
+          <div class="truncate">
             <div class="text-sm font-bold tracking-tight">MediaArker</div>
             <div class="text-[10px] text-slate-400">Zero Clutter · Jellyfin</div>
           </div>
         </div>
         <button
-          v-if="!sidebarCollapsed"
-          title="折叠侧边栏"
-          class="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          @click="sidebarCollapsed = true"
+          :title="sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'"
+          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          @click="sidebarCollapsed = !sidebarCollapsed"
         >
-          <PanelLeftClose class="h-4 w-4" />
+          <PanelLeftOpen v-if="sidebarCollapsed" class="h-4 w-4" />
+          <PanelLeftClose v-else class="h-4 w-4" />
         </button>
       </div>
 
@@ -91,15 +91,7 @@ const navItems: { key: TabKey; label: string; icon: typeof Wand2 }[] = [
         </button>
       </nav>
 
-      <div class="space-y-1 border-t border-slate-200 p-2.5 dark:border-slate-800">
-        <button
-          v-if="sidebarCollapsed"
-          title="展开侧边栏"
-          class="flex w-full items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
-          @click="sidebarCollapsed = false"
-        >
-          <PanelLeftOpen class="h-4 w-4" />
-        </button>
+      <div class="border-t border-slate-200 p-2.5 dark:border-slate-800">
         <button
           :title="isDark ? '切换明亮模式' : '切换暗黑模式'"
           class="flex w-full items-center rounded-lg py-2 text-xs font-medium text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
