@@ -121,7 +121,7 @@ def build_rename_plan(
     subtitle_bindings: list[SubtitleBinding] | None = None,
     extra_video_actions: dict[str, Literal["ignore", "extras", "specials"]] | None = None,
     protected_dir_actions: dict[str, Literal["keep", "extras", "skip"]] | None = None,
-    attachment_actions: dict[str, Literal["keep", "skip"]] | None = None,
+    attachment_actions: dict[str, Literal["keep", "extras", "skip"]] | None = None,
 ) -> ExecutionPlan:
     """
     Generate an immutable Dry Run ExecutionPlan supporting all 4 modes:
@@ -534,7 +534,7 @@ def build_rename_plan(
     pdir_rel_map = {k: v for k, v in (protected_dir_actions or {}).items()}
     root_changed = normalize_case_key(target_root) != normalize_case_key(source_root)
 
-    # Count how many protected dirs will target target_root/Extras so we merge files cleanly if >1
+    # Count how many sources will target target_root/Extras so we merge files cleanly if >1
     extras_target_count = 0
     for pdir in scan_result.protected_dirs:
         p_act = pdir_action_map.get(
@@ -543,6 +543,10 @@ def build_rename_plan(
         )
         if p_act == "extras" or (p_act == "keep" and pdir.rel_path.lower() == "extras"):
             extras_target_count += 1
+    if any(v == "extras" for v in (extra_video_actions or {}).values()):
+        extras_target_count += 1
+    if any(v == "extras" for v in (attachment_actions or {}).values()):
+        extras_target_count += 1
 
     for pdir in scan_result.protected_dirs:
         p_act = pdir_action_map.get(
@@ -631,38 +635,42 @@ def build_rename_plan(
                 )
 
     # Other companion attachments (e.g. [Fonts].7z, README.txt, .ttf, .mka, .sfv)
-    if root_changed:
-        att_action_map = {
-            normalize_case_key(k): v for k, v in (attachment_actions or {}).items()
-        }
-        att_rel_map = {k: v for k, v in (attachment_actions or {}).items()}
-        junk_lower = {j.lower() for j in config.migration.ignore_junk_when_cleaning}
-        for att in scan_result.attachments:
-            default_act: Literal["keep", "skip"] = (
-                "skip" if att.name.lower() in junk_lower else "keep"
-            )
-            a_act = att_action_map.get(
-                normalize_case_key(att.path),
-                att_rel_map.get(att.rel_path, default_act),
-            )
-            if a_act == "skip":
-                continue
+    att_action_map = {
+        normalize_case_key(k): v for k, v in (attachment_actions or {}).items()
+    }
+    att_rel_map = {k: v for k, v in (attachment_actions or {}).items()}
+    junk_lower = {j.lower() for j in config.migration.ignore_junk_when_cleaning}
+    for att in scan_result.attachments:
+        default_act: Literal["keep", "extras", "skip"] = (
+            "skip" if att.name.lower() in junk_lower else "keep"
+        )
+        a_act = att_action_map.get(
+            normalize_case_key(att.path),
+            att_rel_map.get(att.rel_path, default_act),
+        )
+        if a_act == "skip":
+            continue
+        if a_act == "extras":
+            dst_att = target_root / "Extras" / att.name
+        elif root_changed:
             dst_att = target_root / Path(att.rel_path)
-            operations.append(
-                PlanOperation(
-                    item_type="attachment",
-                    action=(
-                        "keep"
-                        if to_display_path(dst_att) == att.path
-                        else primary_file_action
-                    ),
-                    src_path=att.path,
-                    dst_path=to_display_path(dst_att),
-                    src_rel=att.rel_path,
-                    dst_rel=_safe_rel(dst_att, target_root),
-                    file_size=att.size,
-                )
+        else:
+            continue
+        operations.append(
+            PlanOperation(
+                item_type="attachment",
+                action=(
+                    "keep"
+                    if to_display_path(dst_att) == att.path
+                    else primary_file_action
+                ),
+                src_path=att.path,
+                dst_path=to_display_path(dst_att),
+                src_rel=att.rel_path,
+                dst_rel=_safe_rel(dst_att, target_root),
+                file_size=att.size,
             )
+        )
 
     all_ops = list(dir_case_renames.values()) + operations
 

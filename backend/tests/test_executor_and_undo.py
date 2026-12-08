@@ -359,3 +359,54 @@ async def test_companion_attachments_carry_over_and_skip_with_undo(tmp_path: Pat
     assert undo_res.status == "undone"
     assert not renamed_root.exists()
     assert _snapshot_tree(workspace) == before
+
+
+@pytest.mark.asyncio
+async def test_all_to_extras_merges_dirs_and_attachments_cleanly_with_undo(tmp_path: Path):
+    """Mapping SPs + CDs + [Fonts].7z all into Extras/ must merge cleanly without FileExistsError and Undo 100%."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    workspace = tmp_path / "lib"
+    raw_show = workspace / "86-不存在的战区-"
+    (raw_show / "SPs").mkdir(parents=True)
+    (raw_show / "CDs").mkdir()
+    (raw_show / "[UHA] EIGHTY SIX 1.mkv").write_bytes(b"ep1")
+    (raw_show / "SPs" / "NCOP.mkv").write_bytes(b"ncop")
+    (raw_show / "CDs" / "OST.flac").write_bytes(b"ost")
+    fonts_7z = raw_show / "[UHA] EIGHTY SIX [Fonts].7z"
+    fonts_7z.write_bytes(b"fonts")
+
+    before = _snapshot_tree(workspace)
+
+    meta = MediaMetadata(source="tmdb", source_id="100565", media_type="tv", title="86-不存在的战区-", year=2021)
+    cfg = AppConfig()
+    scan = scan_directory(raw_show)
+    parsed = [parse_media_filename(v.path, root_dir=raw_show) for v in scan.main_videos]
+
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        rename_root_folder=True,
+        protected_dir_actions={
+            str(raw_show / "SPs"): "extras",
+            str(raw_show / "CDs"): "extras",
+        },
+        attachment_actions={str(fonts_7z): "extras"},
+    )
+    assert plan.can_execute is True
+
+    res = await execute_rename_plan(plan, db)
+    assert res.status == "completed"
+
+    renamed_root = workspace / "86-不存在的战区- (2021)"
+    assert (renamed_root / "Extras" / "NCOP.mkv").read_bytes() == b"ncop"
+    assert (renamed_root / "Extras" / "OST.flac").read_bytes() == b"ost"
+    assert (renamed_root / "Extras" / "[UHA] EIGHTY SIX [Fonts].7z").read_bytes() == b"fonts"
+
+    undo_res = await execute_undo(res.batch_id, db)
+    assert undo_res.status == "undone"
+    assert not renamed_root.exists()
+    assert _snapshot_tree(workspace) == before

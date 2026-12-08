@@ -74,7 +74,7 @@ class PreviewRequest(BaseModel):
     subtitle_bindings: list[SubtitleBinding] | None = None
     extra_video_actions: dict[str, Literal["ignore", "extras", "specials"]] | None = None
     protected_dir_actions: dict[str, Literal["keep", "extras", "skip"]] | None = None
-    attachment_actions: dict[str, Literal["keep", "skip"]] | None = None
+    attachment_actions: dict[str, Literal["keep", "extras", "skip"]] | None = None
 
 
 class ExecuteJobRequest(BaseModel):

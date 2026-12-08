@@ -36,8 +36,8 @@ if not exist "%VENV_DIR%\Scripts\python.exe" (
     )
 )
 
-echo [3/3] 正在启动 MediaArker 服务: http://127.0.0.1:%PORT%
-start "" "http://127.0.0.1:%PORT%"
+echo [3/3] 正在启动 MediaArker 服务（就绪后自动打开浏览器）: http://127.0.0.1:%PORT%
+start "" /b "%VENV_DIR%\Scripts\python.exe" "%ROOT_DIR%\scripts\open_browser_when_ready.py" %PORT%
 cd /d "%BACKEND_DIR%"
 "%VENV_DIR%\Scripts\uvicorn.exe" app.main:app --host 127.0.0.1 --port %PORT% --no-use-colors
 endlocal

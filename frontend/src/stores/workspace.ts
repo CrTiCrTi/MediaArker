@@ -36,7 +36,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const itemOverrides = ref<Record<string, EpisodeOverride>>({})
   const extraVideoActions = ref<Record<string, 'ignore' | 'extras' | 'specials'>>({})
   const protectedDirActions = ref<Record<string, 'keep' | 'extras' | 'skip'>>({})
-  const attachmentActions = ref<Record<string, 'keep' | 'skip'>>({})
+  const attachmentActions = ref<Record<string, 'keep' | 'extras' | 'skip'>>({})
   const plan = ref<ExecutionPlan | null>(null)
 
   async function runScan(autoMatch = true) {
@@ -72,7 +72,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
       const evMap: Record<string, 'ignore' | 'extras' | 'specials'> = {}
       const pdirMap: Record<string, 'keep' | 'extras' | 'skip'> = {}
-      const attMap: Record<string, 'keep' | 'skip'> = {}
+      const attMap: Record<string, 'keep' | 'extras' | 'skip'> = {}
       const videoExtraDirRe = /^(sps?|bonus|menus?|ncop.*|nced.*|pv.*|cm.*|trailers?)$/i
       const junkRe = /^(\.ds_store|thumbs\.db|desktop\.ini)$/i
       for (const entry of res.scan.entries) {

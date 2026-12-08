@@ -116,10 +116,12 @@ async function executePlan() {
   }
 }
 
-function applyCompanionPreset(preset: 'main_only' | 'jellyfin_best' | 'keep_all') {
+function applyCompanionPreset(preset: 'main_only' | 'jellyfin_best' | 'all_extras' | 'keep_all') {
   for (const d of protectedDirs.value) {
     if (preset === 'main_only') {
       ws.protectedDirActions[d.path] = 'skip'
+    } else if (preset === 'all_extras') {
+      ws.protectedDirActions[d.path] = 'extras'
     } else if (preset === 'keep_all') {
       ws.protectedDirActions[d.path] = 'keep'
     } else {
@@ -133,11 +135,16 @@ function applyCompanionPreset(preset: 'main_only' | 'jellyfin_best' | 'keep_all'
     }
   }
   for (const ev of extraVideos.value) {
-    ws.extraVideoActions[ev.path] = preset === 'jellyfin_best' ? 'extras' : 'ignore'
+    ws.extraVideoActions[ev.path] =
+      preset === 'jellyfin_best' || preset === 'all_extras' ? 'extras' : 'ignore'
   }
   for (const a of attachments.value) {
     if (preset === 'keep_all') {
       ws.attachmentActions[a.path] = 'keep'
+    } else if (preset === 'all_extras') {
+      ws.attachmentActions[a.path] = /^(\.ds_store|thumbs\.db|desktop\.ini)$/i.test(a.name)
+        ? 'skip'
+        : 'extras'
     } else if (preset === 'main_only') {
       ws.attachmentActions[a.path] = 'skip'
     } else {
@@ -452,6 +459,12 @@ function actionLabel(act: string): string {
               Jellyfin 推荐（SPs→Extras，跳过 CDs/Scans）
             </button>
             <button
+              class="rounded-md bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-950"
+              @click="applyCompanionPreset('all_extras')"
+            >
+              全部移入 Extras/
+            </button>
+            <button
               class="rounded-md bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950"
               @click="applyCompanionPreset('main_only')"
             >
@@ -473,6 +486,12 @@ function actionLabel(act: string): string {
               BD 附带目录（{{ protectedDirs.length }} 个）：
             </span>
             <div class="flex gap-1.5">
+              <button
+                class="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                @click="protectedDirs.forEach((d) => (ws.protectedDirActions[d.path] = 'extras'))"
+              >
+                目录全部改 Extras
+              </button>
               <button
                 class="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                 @click="protectedDirs.forEach((d) => (ws.protectedDirActions[d.path] = 'keep'))"
@@ -537,6 +556,12 @@ function actionLabel(act: string): string {
             <div class="flex gap-1.5">
               <button
                 class="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                @click="attachments.forEach((a) => (ws.attachmentActions[a.path] = 'extras'))"
+              >
+                全部移入 Extras
+              </button>
+              <button
+                class="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                 @click="attachments.forEach((a) => (ws.attachmentActions[a.path] = 'keep'))"
               >
                 全部随行
@@ -564,6 +589,7 @@ function actionLabel(act: string): string {
                 class="rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
               >
                 <option value="keep">随行保留（原名）</option>
+                <option value="extras">移入 Extras/</option>
                 <option value="skip">跳过（留在原处不带走）</option>
               </select>
             </div>
