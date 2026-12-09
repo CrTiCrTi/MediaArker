@@ -321,10 +321,21 @@ def _clean_title_from_folder(folder_name: str) -> str:
     subgroup, rest = extract_leading_subgroup(name)
     if subgroup:
         name = rest
+    # Strip noise/tech brackets like [Ma10p_1080p], [1080p HEVC-10bit AAC ASS], [x265_flac]
+    # while preserving real bracketed titles like 【我推的孩子】
+    name = ANY_BRACKET_RE.sub(
+        lambda m: "" if _is_noise_or_ep_bracket(m.group(1) or m.group(2) or "") else m.group(0),
+        name,
+    )
     # Strip trailing year parentheses e.g. "(2021)" or "[2021]"
     name = re.sub(r"[\s._-]*[\(\[【](?:19|20)\d{2}[\)\]】]\s*$", "", name)
-    # Strip trailing season markers e.g. "Season 2", "S2", "第二季"
-    name = re.sub(r"(?i)[\s._-]*(?:Season\s*\d+|S\d{1,2}|\d+(?:st|nd|rd|th)\s+Season|第[一二三四五六七八九十\d]+季)\s*$", "", name)
+    # Strip trailing season markers e.g. "Season 2", "S2", "第二季", "第2期"
+    name = re.sub(
+        r"(?i)[\s._-]*(?:Season\s*\d+|S\d{1,2}|\d+(?:st|nd|rd|th)\s+Season|第[一二三四五六七八九十\d]+[季期])\s*$",
+        "",
+        name,
+    )
+    name = re.sub(r"\s{2,}", " ", name)
     return name.strip(" ._-")
 
 

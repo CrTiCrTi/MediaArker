@@ -68,14 +68,22 @@ async def scan_workspace(payload: ScanRequest, request: Request) -> ScanResponse
 
     titles = [p.title for p in parsed if p.title]
     file_title = Counter(titles).most_common(1)[0][0] if titles else ""
+    has_release_brackets = "[" in resolved.name and "]" in resolved.name
     folder_title = (
         ""
         if _infer_season_from_text(resolved.name) is not None
         else _clean_title_from_folder(resolved.name)
     )
 
-    # Prefer CJK folder title (e.g. '86-不存在的战区-') over romanized/English rip title ('EIGHTY SIX')
-    if folder_title and CJK_RE.search(folder_title) and not CJK_RE.search(file_title):
+    # Prefer clean CJK folder title (e.g. '86-不存在的战区-') over English rip title ('EIGHTY SIX'),
+    # but for noisy BD release folders (e.g. '素晴1 [VCB-Studio] KonoSuba... [Ma10p_1080p]'),
+    # prefer the clean parsed file_title first!
+    if (
+        folder_title
+        and not has_release_brackets
+        and CJK_RE.search(folder_title)
+        and not CJK_RE.search(file_title)
+    ):
         inferred_title = folder_title
     elif file_title:
         inferred_title = file_title
@@ -89,16 +97,30 @@ async def scan_workspace(payload: ScanRequest, request: Request) -> ScanResponse
     if payload.auto_match_metadata and inferred_title:
         resolver = _build_resolver(request)
         query_order = [inferred_title]
-        for alt in (folder_title, file_title):
+        for alt in (file_title, folder_title):
             if alt and alt not in query_order:
                 query_order.append(alt)
-        for q in query_order:
-            candidates = await resolver.search(
-                q,
-                media_type=inferred_type,
-                source="auto",
-                year=inferred_year,
-            )
+
+        # Try higher-priority source (e.g. TMDB) across all candidate queries
+        # before falling back to lower-priority sources (e.g. Bangumi)
+        configured_sources = [
+            src
+            for src in cfg.metadata.anime_source_priority
+            if not (src == "tmdb" and not cfg.metadata.tmdb_api_key)
+        ]
+        for src in configured_sources:
+            for q in query_order:
+                try:
+                    candidates = await resolver.search(
+                        q,
+                        media_type=inferred_type,
+                        source=src,
+                        year=inferred_year,
+                    )
+                except Exception:
+                    candidates = []
+                if candidates:
+                    break
             if candidates:
                 break
 
