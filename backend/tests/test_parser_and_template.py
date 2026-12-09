@@ -123,3 +123,97 @@ def test_scanner_protects_bd_subdirectories_and_classifies_extras(tmp_path: Path
         "Fonts",
         "Scans",
     ]
+
+
+def test_multi_season_sequel_digit_and_bracketed_episode_parsing(tmp_path: Path):
+    """Trailing sequel digits like '...wo! 2 [03]' must parse as S02E03, not S01E02."""
+    from app.config import AppConfig
+    from app.core.metadata.base import MediaMetadata
+    from app.core.renamer.planner import build_rename_plan
+    from app.core.subtitle.matcher import match_same_dir_subtitles
+
+    root = tmp_path / "为美好世界献上祝福[VCB-Studio] KonoSuba"
+    s1_dir = root / "素晴1 [VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [Ma10p_1080p]"
+    s2_dir = root / "素晴2 [VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [Ma10p_1080p]"
+    s1_dir.mkdir(parents=True)
+    s2_dir.mkdir(parents=True)
+
+    for ep in range(1, 4):
+        v1 = s1_dir / f"[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [{ep:02d}][Ma10p_1080p][x265_flac_aac].mkv"
+        v1.write_bytes(f"s1e{ep}".encode())
+        (s1_dir / f"{v1.stem}.zh-hant.cs.ass").write_text("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,測試\n", encoding="utf-8")
+
+    for ep in range(1, 6):
+        v2 = s2_dir / f"[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [{ep:02d}][Ma10p_1080p][x265_flac_aac].mkv"
+        v2.write_bytes(f"s2e{ep}".encode())
+        (s2_dir / f"{v2.stem}.zh-hant.cs.ass").write_text("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,測試\n", encoding="utf-8")
+
+    scan = scan_directory(root)
+    parsed = [
+        parse_media_filename(v.path, root_dir=root, sibling_video_count=len(scan.main_videos))
+        for v in scan.main_videos
+    ]
+    by_name = {p.filename: p for p in parsed}
+
+    for ep in range(1, 4):
+        p = by_name[f"[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [{ep:02d}][Ma10p_1080p][x265_flac_aac].mkv"]
+        assert p.season == 1
+        assert p.episode == ep
+
+    for ep in range(1, 6):
+        p = by_name[f"[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [{ep:02d}][Ma10p_1080p][x265_flac_aac].mkv"]
+        assert p.season == 2
+        assert p.episode == ep
+        assert p.title == "Kono Subarashii Sekai ni Shukufuku wo!"
+
+    cfg = AppConfig()
+    bindings = match_same_dir_subtitles(scan.main_videos, parsed, scan.subtitles, cfg.subtitle)
+    assert all(b.video_path is not None and b.language == "zh-Hant" for b in bindings)
+
+    meta = MediaMetadata(
+        source="tmdb",
+        source_id="65844",
+        media_type="tv",
+        title="为美好的世界献上祝福！",
+        year=2016,
+    )
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        subtitle_bindings=bindings,
+        rename_root_folder=True,
+    )
+    assert plan.can_execute is True
+    assert not [i for i in plan.issues if i.severity == "error"]
+    dst_names = {Path(op.dst_path).parent.name + "/" + Path(op.dst_path).name for op in plan.operations}
+    assert "Season 1/[VCB-Studio] 为美好的世界献上祝福！ S01E01.mkv" in dst_names
+    assert "Season 2/[VCB-Studio] 为美好的世界献上祝福！ S02E01.mkv" in dst_names
+    assert "Season 2/[VCB-Studio] 为美好的世界献上祝福！ S02E05.mkv" in dst_names
+    assert "Season 2/[VCB-Studio] 为美好的世界献上祝福！ S02E05.zh-Hant.ass" in dst_names
+
+    # Additional sequel / non-sequel edge cases
+    p_sg0 = parse_media_filename("[VCB-Studio] Steins;Gate 0 [03][Ma10p_1080p].mkv")
+    assert p_sg0.season == 1 and p_sg0.episode == 3
+
+    p_ov2 = parse_media_filename("[VCB-Studio] Overlord II [03][Ma10p_1080p].mkv")
+    assert p_ov2.season == 2 and p_ov2.episode == 3 and p_ov2.title == "Overlord"
+
+    p_mp3 = parse_media_filename("[VCB-Studio] Mob Psycho 100 III [05][Ma10p_1080p].mkv")
+    assert p_mp3.season == 3 and p_mp3.episode == 5 and p_mp3.title == "Mob Psycho 100"
+
+    p_dash = parse_media_filename("[LoliHouse] Kono Subarashii Sekai ni Shukufuku wo! 2 - 03 [WebRip 1080p].mkv")
+    assert p_dash.season == 2 and p_dash.episode == 3
+
+    p_range = parse_media_filename("[VCB-Studio] Chuunibyou demo Koi ga Shitai! 2 [01-02][Ma10p_1080p].mkv")
+    assert p_range.season == 2 and p_range.episode == 1 and p_range.episode_end == 2
+
+    p_abs = parse_media_filename("[Sub] Show Name - 03 [27][1080p].mkv")
+    assert p_abs.season == 1 and p_abs.episode == 3
+
+    p_chap = parse_media_filename(
+        Path("Princess Principal") / "[Airota&VCB-Studio] Crown Handler Chapter 2 [Ma10p_1080p]" / "[Airota&VCB-Studio] Crown Handler Chapter 2 [01][Ma10p_1080p].mkv",
+        root_dir=Path("Princess Principal"),
+    )
+    assert p_chap.season == 1 and p_chap.episode == 1

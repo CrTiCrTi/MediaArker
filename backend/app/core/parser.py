@@ -44,8 +44,8 @@ SEASON_FROM_TEXT_PATTERNS = [
     re.compile(r"(?i)\bS(\d{1,2})E\d{1,4}\b"),
     re.compile(r"(?i)\bSeason\s*0*(\d{1,2})\b"),
     re.compile(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+Season\b"),
-    re.compile(r"(?i)^S0*(\d{1,2})$"),
-    re.compile(r"第\s*(\d{1,2})\s*季"),
+    re.compile(r"(?i)(?:^|[\s._\-\[\]()【】])S0*([0-9]|[12]\d)(?:$|[\s._\-\[\]()【】])"),
+    re.compile(r"第\s*(\d{1,2})\s*[季期]"),
 ]
 
 CN_SEASON_MAP = {
@@ -60,8 +60,31 @@ CN_SEASON_MAP = {
     "九": 9,
     "十": 10,
 }
-CN_SEASON_RE = re.compile(r"第([一二三四五六七八九十])季")
+CN_SEASON_RE = re.compile(r"第([一二三四五六七八九十])[季期]")
 SPECIALS_DIR_RE = re.compile(r"(?i)^(?:specials?|sp|ova|oad|season\s*0+)$")
+
+# Explicit square-bracketed episode token e.g. [01], [03v2], [12.5], [01-02]
+BRACKETED_EP_RE = re.compile(
+    r"\[\s*(?P<ep>\d{1,4}(?:\.\d+)?)(?:v\d)?(?:\s*[-~]\s*(?P<ep_end>\d{1,4}))?\s*\]"
+)
+EXPLICIT_EP_BEFORE_BRACKET_RE = re.compile(
+    r"(?i)(?:\bS\d{1,2}E\d{1,4}\b|\bEP\.?\s*\d{1,4}\b|第\s*\d{1,4}\s*[话話集]|[-–—]\s*\d{1,4}(?:\.\d+)?(?:v\d)?\s*$)"
+)
+
+ROMAN_SEASON_MAP = {"II": 2, "III": 3, "IV": 4}
+ROMAN_TAIL_RE = re.compile(r"^(?P<before>.+?\S)\s+(?P<roman>II|III|IV)\s*$")
+DIGIT_TAIL_RE = re.compile(r"^(?P<before>.+?\S)\s+(?P<num>[2-9])\s*$")
+CJK_PREFIX_SEASON_RE = re.compile(
+    r"^\s*(?P<cjk>[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{2,})(?P<num>[1-9])(?:\s|[\[\(【]|$)"
+)
+CJK_NON_SEASON_ENDINGS = frozenset("话話集卷册冊篇章节節部版弹彈幕第")
+NON_SEASON_PREFIX_WORDS = frozenset({
+    "chapter", "ch", "part", "pt", "cour", "vol", "volume",
+    "disc", "disk", "cd", "bd", "dvd", "movie", "film", "act",
+    "episode", "ep", "ova", "oad", "sp", "special", "no", "stage",
+    "ver", "version", "v", "persona", "type", "unit", "class",
+    "level", "lv", "rank", "grade", "room", "floor", "day", "night",
+})
 
 EPISODE_FALLBACK_PATTERNS = [
     # S01E01 or S01E01-E02
@@ -157,6 +180,90 @@ def _infer_season_from_text(text: str) -> int | None:
     cn_m = CN_SEASON_RE.search(text)
     if cn_m:
         return CN_SEASON_MAP.get(cn_m.group(1))
+    return None
+
+
+def _extract_bracketed_episode(text: str) -> tuple[int, str, str | None] | None:
+    """Find first explicit square-bracketed episode like [01], [03v2], [12.5], [01-02] (ignoring 4-digit years)."""
+    for m in BRACKETED_EP_RE.finditer(text):
+        ep_raw = m.group("ep")
+        if "." not in ep_raw and len(ep_raw) == 4:
+            num = int(ep_raw)
+            if 1900 <= num <= 2099:
+                continue
+        return m.start(), ep_raw, m.group("ep_end")
+    return None
+
+
+def _infer_sequel_season(
+    text: str,
+    *,
+    allow_cjk_prefix: bool = False,
+) -> tuple[int | None, str]:
+    """
+    Detect anime sequel season indicators such as:
+      - trailing Roman numeral: 'Overlord II', 'Mob Psycho 100 III'
+      - trailing standalone digit 2..9: 'Kono Subarashii Sekai ni Shukufuku wo! 2'
+      - CJK folder prefix + digit 1..9: '素晴2 [VCB-Studio] ...' (when allow_cjk_prefix=True)
+    Returns (season, cleaned_title).
+    """
+    raw = text.strip()
+    if not raw:
+        return None, raw
+
+    if allow_cjk_prefix:
+        cjk_m = CJK_PREFIX_SEASON_RE.match(raw)
+        if cjk_m:
+            cjk_part = cjk_m.group("cjk")
+            if cjk_part[-1] not in CJK_NON_SEASON_ENDINGS:
+                return int(cjk_m.group("num")), raw
+
+    cand = raw.strip(" ._-\t")
+    roman_m = ROMAN_TAIL_RE.match(cand)
+    if roman_m:
+        before = roman_m.group("before").strip()
+        if len(before) >= 2:
+            return ROMAN_SEASON_MAP[roman_m.group("roman")], before
+
+    digit_m = DIGIT_TAIL_RE.match(cand)
+    if digit_m:
+        before = digit_m.group("before").strip()
+        if len(before) >= 2:
+            word_m = re.search(r"([A-Za-z]+)[.:\s#]*$", before)
+            if word_m and word_m.group(1).lower() in NON_SEASON_PREFIX_WORDS:
+                return None, raw
+            if before[-1] in CJK_NON_SEASON_ENDINGS:
+                return None, raw
+            return int(digit_m.group("num")), before
+
+    return None, raw
+
+
+def _infer_season_from_folder(folder_name: str, *, is_subfolder: bool) -> int | None:
+    """Infer season from a directory name, allowing anime sequel heuristics for subfolders or release folders."""
+    explicit = _infer_season_from_text(folder_name)
+    if explicit is not None:
+        return explicit
+
+    has_release_tag = ("[" in folder_name and "]" in folder_name) or ("【" in folder_name and "】" in folder_name)
+    if not is_subfolder and not has_release_tag:
+        return None
+
+    # Check leading CJK+digit e.g. '素晴1 [VCB-Studio] ...', '素晴2 [VCB-Studio] ...'
+    seq_season, _ = _infer_sequel_season(folder_name, allow_cjk_prefix=True)
+    if seq_season is not None:
+        return seq_season
+
+    # Check title segment before release tech tags e.g. '[VCB-Studio] KonoSuba 2 [Ma10p_1080p]'
+    _, rest = extract_leading_subgroup(folder_name)
+    # Also handle prefix before subgroup bracket: '素晴2 [VCB-Studio] ... 2 [Ma10p_1080p]'
+    after_group = re.sub(r"^.*?[\[\(【][^\]\)】]+[\]\)】]\s*", "", folder_name, count=1) if has_release_tag else rest
+    for candidate_full in (rest, after_group):
+        title_seg = re.split(r"[\[\(【]", candidate_full, maxsplit=1)[0].strip()
+        if title_seg:
+            seg_season, _ = _infer_sequel_season(title_seg, allow_cjk_prefix=is_subfolder)
+            if seg_season is not None:
+                return seg_season
     return None
 
 
@@ -298,6 +405,29 @@ def parse_media_filename(
                 episode = int(float(ep_str))
             else:
                 episode = _coerce_int(ep_str)
+
+        # Guard against anitopy misreading a trailing sequel digit as episode_number
+        # when the real episode is explicitly bracketed (e.g. "KonoSuba 2 [03][Ma10p_1080p]"
+        # or "Steins;Gate 0 [03]" where anitopy returns ep='2'/'0' and ep_alt='03').
+        bracket_match = _extract_bracketed_episode(rest_stem)
+        if bracket_match is not None:
+            b_pos, b_ep_raw, b_ep_end = bracket_match
+            b_prefix = rest_stem[:b_pos].strip()
+            if b_prefix and not EXPLICIT_EP_BEFORE_BRACKET_RE.search(b_prefix):
+                b_decimal = "." in b_ep_raw
+                b_ep_num = int(float(b_ep_raw)) if b_decimal else _coerce_int(b_ep_raw)
+                b_ep_end_num = _coerce_int(b_ep_end) if b_ep_end else None
+                if ani.get("episode_number_alt") is not None or episode is None or episode != b_ep_num:
+                    episode = b_ep_num
+                    episode_end = b_ep_end_num
+                    episode_raw = b_ep_raw
+                    is_special_decimal = b_decimal
+                if season is None:
+                    seq_s, cleaned_prefix = _infer_sequel_season(b_prefix)
+                    if seq_s is not None:
+                        season = seq_s
+                        if not title or title == b_prefix:
+                            title = cleaned_prefix
     else:
         parser_used = "guessit"
         g = guessit(filename)
@@ -327,15 +457,26 @@ def parse_media_filename(
         if not title:
             parser_used = "regex"
 
-    # Also check season directly in filename if still missing
+    # Also check season directly in filename or sequel title tail if still missing
     if season is None:
         season = _infer_season_from_text(rest_stem)
+    if season is None and is_anime_like and episode is not None and title:
+        seq_s, cleaned_title = _infer_sequel_season(title)
+        if seq_s is not None:
+            season = seq_s
+            title = cleaned_title
 
-    # L3: Context fusion from parent / root directory
-    if season is None and parent_dir_name:
-        season = _infer_season_from_text(parent_dir_name)
-    if season is None and root_dir_name:
-        season = _infer_season_from_text(root_dir_name)
+    # L3: Context fusion from intermediate subfolders (deepest first) and root directory
+    if season is None:
+        rel_dir_parts = list(Path(rel_path).parts[:-1]) if root_dir is not None else []
+        for dir_part in reversed(rel_dir_parts):
+            season = _infer_season_from_folder(dir_part, is_subfolder=True)
+            if season is not None:
+                break
+        if season is None and parent_dir_name and parent_dir_name != root_dir_name:
+            season = _infer_season_from_folder(parent_dir_name, is_subfolder=True)
+        if season is None and root_dir_name:
+            season = _infer_season_from_folder(root_dir_name, is_subfolder=False)
 
     # Preserve bracketed title like 【我推的孩子】 when anitopy strips or misses it
     title_source = rest_stem if subgroup else cleaned_stem
