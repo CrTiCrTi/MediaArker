@@ -63,13 +63,33 @@ CN_SEASON_MAP = {
 CN_SEASON_RE = re.compile(r"第([一二三四五六七八九十])[季期]")
 SPECIALS_DIR_RE = re.compile(r"(?i)^(?:specials?|sp|ova|oad|season\s*0+)$")
 
-# Explicit square-bracketed episode token e.g. [01], [03v2], [12.5], [01-02]
+# Explicit square-bracketed episode token e.g. [01], [03v2], [12.5], [01-02], [11(OVA)], [12END]
+_EP_BRACKET_SUFFIX = (
+    r"(?:v\d)?"
+    r"(?:"
+    r"\s*[-_ ]?\s*(?:END|FIN(?:AL)?|完|全|OVA|OAD|SP|SPECIAL)"
+    r"|\s*\(\s*(?:OVA|OAD|SP|SPECIAL|END|FIN(?:AL)?|TV|BD|UNCENSORED)\s*\)"
+    r")?"
+)
 BRACKETED_EP_RE = re.compile(
-    r"\[\s*(?P<ep>\d{1,4}(?:\.\d+)?)(?:v\d)?(?:\s*[-~]\s*(?P<ep_end>\d{1,4}))?\s*\]"
+    rf"(?i)\[\s*(?P<ep>\d{{1,4}}(?:\.\d+)?)(?:\s*[-~]\s*(?P<ep_end>\d{{1,4}}))?{_EP_BRACKET_SUFFIX}\s*\]"
 )
 EXPLICIT_EP_BEFORE_BRACKET_RE = re.compile(
     r"(?i)(?:\bS\d{1,2}E\d{1,4}\b|\bEP\.?\s*\d{1,4}\b|第\s*\d{1,4}\s*[话話集]|[-–—]\s*\d{1,4}(?:\.\d+)?(?:v\d)?\s*$)"
 )
+
+TECH_TAG_TOKEN_RE = re.compile(
+    r"(?i)^(?:"
+    r"\d{1,4}(?:\.\d+)?(?:v\d)?|"
+    r"(?:19|20)\d{2}|"
+    r"\d{3,4}p|4k|2k|uhd|"
+    r"hevc(?:[-_]?10bit)?|avc|h\.?26[45]|x26[45]|av1|vp9|ma10p|hi10p|main10|"
+    r"8bit|10bit|hdr\d*|dv|dolby|bdr?ip|web[-_]?rip|web[-_]?dl|bluray|dvdrip|remux|hdtv|"
+    r"flac|aac|ac3|dts|opus|mp3|truehd|ass|srt|ssa|sup|"
+    r"chs|cht|sc|tc|gb|big5|jpn|jap|eng|raw|sub|subs|multi|end|fin|final|ova|oad|sp"
+    r")$"
+)
+ANY_BRACKET_RE = re.compile(r"(?:\[([^\[\]]+)\]|【([^【】]+)】)")
 
 ROMAN_SEASON_MAP = {"II": 2, "III": 3, "IV": 4}
 ROMAN_TAIL_RE = re.compile(r"^(?P<before>.+?\S)\s+(?P<roman>II|III|IV)\s*$")
@@ -93,8 +113,8 @@ EPISODE_FALLBACK_PATTERNS = [
     re.compile(r"第\s*(?P<ep>\d{1,4}(?:\.\d+)?)\s*[话話集]"),
     # EP01 / Ep.01 / E01
     re.compile(r"(?i)(?:^|[\s._\-\[\]()【】])(?:EP\.?|E)(?P<ep>\d{1,4}(?:\.\d+)?)(?:v\d)?(?:$|[\s._\-\[\]()【】])"),
-    # [01] or [01v2] or [12.5]
-    re.compile(r"[\[\(【]\s*(?P<ep>\d{1,4}(?:\.\d+)?)(?:v\d)?\s*[\]\)】]"),
+    # [01] or [01v2] or [12.5] or [11(OVA)] or [12END]
+    re.compile(rf"(?i)[\[\(【]\s*(?P<ep>\d{{1,4}}(?:\.\d+)?){_EP_BRACKET_SUFFIX}\s*[\]\)】]"),
     # - 01 or - 01v2
     re.compile(r"(?:^|\s)[-–—]\s*(?P<ep>\d{1,4}(?:\.\d+)?)(?:v\d)?(?:\s|\[|\(|【|$)"),
     # Space-separated episode number before tag or end (e.g. "【我推的孩子】 01 [1080p]")
@@ -148,6 +168,18 @@ def _apply_custom_rules(
     return result
 
 
+def _is_noise_or_ep_bracket(content: str) -> bool:
+    text = content.strip()
+    if not text:
+        return True
+    if BRACKETED_EP_RE.fullmatch(f"[{text}]"):
+        return True
+    tokens = [t for t in re.split(r"[\s._\-/+&()]+", text) if t]
+    if not tokens:
+        return True
+    return all(bool(TECH_TAG_TOKEN_RE.match(t)) for t in tokens)
+
+
 def extract_leading_subgroup(stem: str) -> tuple[str, str]:
     """Extract leading [subgroup] or 【subgroup】 without mistaking bracketed titles like 【我推的孩子】."""
     match = LEADING_BRACKET_RE.match(stem)
@@ -160,10 +192,16 @@ def extract_leading_subgroup(stem: str) -> tuple[str, str]:
         return "", stem
 
     # Check if stripping the leading bracket leaves any substantive title text
+    # (either plain text or a subsequent title bracket such as [Subgroup][Title][01][1080p])
     residual = NOISE_ONLY_RE.sub("", rest).strip()
     if not residual:
-        # The leading bracket IS the title (e.g. "【我推的孩子】 S01E01")
-        return "", stem
+        has_title_bracket = any(
+            not _is_noise_or_ep_bracket(m.group(1) or m.group(2) or "")
+            for m in ANY_BRACKET_RE.finditer(rest)
+        )
+        if not has_title_bracket:
+            # The leading bracket IS the title (e.g. "【我推的孩子】 S01E01")
+            return "", stem
 
     return tag, rest
 

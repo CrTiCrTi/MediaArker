@@ -217,3 +217,22 @@ def test_multi_season_sequel_digit_and_bracketed_episode_parsing(tmp_path: Path)
         root_dir=Path("Princess Principal"),
     )
     assert p_chap.season == 1 and p_chap.episode == 1
+
+    # [11(OVA)], [12END], and all-bracket [Subgroup][Title][Ep][Tech] forms
+    p_ova1 = parse_media_filename(
+        root / "素晴1 [VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [Ma10p_1080p]" / "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [11(OVA)][Ma10p_1080p][x265_flac].mkv",
+        root_dir=root,
+    )
+    assert p_ova1.subgroup == "VCB-Studio" and p_ova1.season == 1 and p_ova1.episode == 11
+
+    p_ova2 = parse_media_filename(
+        root / "素晴2 [VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [Ma10p_1080p]" / "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [11(OVA)][Ma10p_1080p][x265_flac].mkv",
+        root_dir=root,
+    )
+    assert p_ova2.subgroup == "VCB-Studio" and p_ova2.season == 2 and p_ova2.episode == 11
+
+    p_end = parse_media_filename("[Airota][Kono Subarashii Sekai ni Bakuen wo!][12END][1080p HEVC-10bit AAC ASS].mkv")
+    assert p_end.subgroup == "Airota" and p_end.episode == 12 and p_end.title == "Kono Subarashii Sekai ni Bakuen wo!"
+
+    p_oshi_br = parse_media_filename("【我推的孩子】 [01][1080p].mkv")
+    assert p_oshi_br.subgroup == "" and p_oshi_br.title == "【我推的孩子】" and p_oshi_br.episode == 1
