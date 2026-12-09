@@ -38,6 +38,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const extraVideoActions = ref<Record<string, 'ignore' | 'extras' | 'specials'>>({})
   const protectedDirActions = ref<Record<string, 'keep' | 'extras' | 'skip'>>({})
   const attachmentActions = ref<Record<string, 'keep' | 'extras' | 'skip'>>({})
+  const ovaNotes = ref<Record<string, string>>({})
+  const occupiedSpecialEpisodes = ref<number[]>([])
+  const aligningOva = ref(false)
   const plan = ref<ExecutionPlan | null>(null)
 
   async function runScan(autoMatch = true) {
@@ -89,6 +92,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       extraVideoActions.value = evMap
       protectedDirActions.value = pdirMap
       attachmentActions.value = attMap
+      ovaNotes.value = {}
+      occupiedSpecialEpisodes.value = []
 
       // Initialize metadata from top candidate or inferred title
       if (res.candidates.length > 0) {
@@ -118,19 +123,28 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  function _collectNeededSeasons(extraSeasons: number[] = []): number[] {
+    const seasonsSet = new Set<number>([0])
+    for (const pv of parsedVideos.value) {
+      const ovSeason = itemOverrides.value[pv.path]?.season
+      const s = ovSeason !== undefined && ovSeason !== null ? ovSeason : pv.season
+      if (s !== null) seasonsSet.add(s)
+    }
+    for (const s of extraSeasons) {
+      if (s >= 0) seasonsSet.add(s)
+    }
+    if (seasonsSet.size <= 1) seasonsSet.add(1)
+    return Array.from(seasonsSet).sort((a, b) => a - b)
+  }
+
   async function selectCandidate(cand: SearchCandidate) {
     error.value = null
     try {
-      const seasonsSet = new Set<number>()
-      for (const pv of parsedVideos.value) {
-        if (pv.season !== null) seasonsSet.add(pv.season)
-      }
-      if (seasonsSet.size === 0) seasonsSet.add(1)
       metadata.value = await api.getMetadataDetail({
         source: cand.source,
         source_id: cand.source_id,
         media_type: cand.media_type,
-        seasons: Array.from(seasonsSet),
+        seasons: _collectNeededSeasons(),
       })
     } catch {
       // Fallback to candidate summary if detail call fails (e.g. offline)
@@ -146,6 +160,102 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         seasons: [1],
         episodes: {},
       }
+    }
+    await runSmartOvaAlign()
+  }
+
+  async function applyMetadataDetail(meta: MediaMetadata) {
+    metadata.value = meta
+    // Ensure Season 0 + active seasons are loaded if TMDB detail came without them
+    if (meta.source === 'tmdb' && meta.media_type === 'tv' && meta.source_id !== 'manual') {
+      const needed = _collectNeededSeasons()
+      const missing = needed.filter(
+        (s) => meta.seasons.includes(s) && !Object.values(meta.episodes).some((e) => e.season === s),
+      )
+      if (missing.length > 0) {
+        try {
+          metadata.value = await api.getMetadataDetail({
+            source: meta.source,
+            source_id: meta.source_id,
+            media_type: meta.media_type,
+            seasons: needed,
+          })
+        } catch {
+          // Keep existing detail on transient network error
+        }
+      }
+    }
+    await runSmartOvaAlign()
+  }
+
+  async function ensureSeasonMetadataLoaded(season: number) {
+    const meta = metadata.value
+    if (!meta || meta.source !== 'tmdb' || meta.media_type !== 'tv' || meta.source_id === 'manual') {
+      return
+    }
+    if (season < 0) return
+    if (meta.seasons.length > 0 && !meta.seasons.includes(season)) return
+    const alreadyHas = Object.values(meta.episodes).some((e) => e.season === season)
+    if (alreadyHas) return
+    try {
+      const fresh = await api.getMetadataDetail({
+        source: meta.source,
+        source_id: meta.source_id,
+        media_type: meta.media_type,
+        seasons: _collectNeededSeasons([season]),
+      })
+      metadata.value = {
+        ...fresh,
+        episodes: { ...meta.episodes, ...fresh.episodes },
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function runSmartOvaAlign() {
+    const meta = metadata.value
+    if (!meta || meta.media_type !== 'tv' || !sourceDir.value.trim() || parsedVideos.value.length === 0) {
+      return
+    }
+    aligningOva.value = true
+    try {
+      const res = await api.alignOva({
+        root_dir: sourceDir.value.trim(),
+        metadata: meta,
+        mode: mode.value,
+        target_base_dir: mode.value === 'rename' ? null : targetBaseDir.value.trim() || null,
+        profile_name: profileName.value,
+        rename_root_folder: renameRootFolder.value,
+        items: parsedVideos.value.map((pv) => {
+          const ov = itemOverrides.value[pv.path]
+          return {
+            src_path: pv.path,
+            filename: pv.filename,
+            rel_path: pv.rel_path,
+            season: ov ? ov.season : pv.season,
+            episode: ov ? ov.episode : pv.episode,
+            has_ova_tag: Boolean(pv.has_ova_tag),
+            is_special_decimal: pv.is_special_decimal,
+            episode_raw: pv.episode_raw,
+            ignore: ov ? ov.ignore : false,
+          }
+        }),
+      })
+      occupiedSpecialEpisodes.value = res.occupied_special_episodes
+      const notes: Record<string, string> = {}
+      for (const s of res.suggestions) {
+        if (itemOverrides.value[s.src_path]) {
+          itemOverrides.value[s.src_path].season = s.season
+          itemOverrides.value[s.src_path].episode = s.episode
+        }
+        notes[s.src_path] = s.reason
+      }
+      ovaNotes.value = notes
+    } catch {
+      // Non-fatal helper
+    } finally {
+      aligningOva.value = false
     }
   }
 
@@ -192,7 +302,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
-  function applyBulkSeason(season: number) {
+  async function applyBulkSeason(season: number) {
     seasonOverride.value = null
     for (const key of Object.keys(itemOverrides.value)) {
       // Protect Season 0 Specials (e.g. OVA01, 14.5) when bulk-changing regular episodes to Season 1/2/...
@@ -201,6 +311,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       }
       itemOverrides.value[key].season = season
     }
+    await ensureSeasonMetadataLoaded(season)
+    await runSmartOvaAlign()
   }
 
   function keepSimplifiedOnly() {
@@ -237,9 +349,15 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     extraVideoActions,
     protectedDirActions,
     attachmentActions,
+    ovaNotes,
+    occupiedSpecialEpisodes,
+    aligningOva,
     plan,
     runScan,
     selectCandidate,
+    applyMetadataDetail,
+    ensureSeasonMetadataLoaded,
+    runSmartOvaAlign,
     runPreview,
     applyBulkSeason,
     keepSimplifiedOnly,

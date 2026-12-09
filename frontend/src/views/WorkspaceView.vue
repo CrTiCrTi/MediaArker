@@ -11,11 +11,12 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Subtitles,
   Upload,
   XCircle,
 } from 'lucide-vue-next'
-import { api, formatBytes, metadataSourceUrl } from '../api/client'
+import { api, formatBytes, metadataSourceUrl, type EpisodeInfo } from '../api/client'
 import DirBrowserModal from '../components/DirBrowserModal.vue'
 import MetadataSearchModal from '../components/MetadataSearchModal.vue'
 import { useJobsStore } from '../stores/jobs'
@@ -61,6 +62,151 @@ const planErrors = computed(
 const planWarnings = computed(
   () => ws.plan?.issues.filter((i) => i.level === 'warning') ?? [],
 )
+
+const tmdbSpecialsList = computed<EpisodeInfo[]>(() => {
+  const eps = ws.metadata?.episodes
+  if (!eps) return []
+  return Object.values(eps)
+    .filter((e) => e.season === 0)
+    .sort((a, b) => a.episode - b.episode)
+})
+
+const hasAnyOvaOrSpecial = computed(() =>
+  ws.parsedVideos.some(
+    (pv) =>
+      pv.has_ova_tag ||
+      pv.is_special_decimal ||
+      ws.itemOverrides[pv.path]?.season === 0,
+  ),
+)
+
+function formatEpRanges(nums: number[]): string {
+  if (!nums.length) return ''
+  const sorted = Array.from(new Set(nums)).sort((a, b) => a - b)
+  const parts: string[] = []
+  let start = sorted[0]
+  let prev = sorted[0]
+  for (let i = 1; i < sorted.length; i++) {
+    const n = sorted[i]
+    if (n === prev + 1) {
+      prev = n
+    } else {
+      parts.push(start === prev ? `${start}` : `${start}-${prev}`)
+      start = prev = n
+    }
+  }
+  parts.push(start === prev ? `${start}` : `${start}-${prev}`)
+  return parts.join('、')
+}
+
+function getEffectiveSeason(path: string): number | null {
+  const ov = ws.itemOverrides[path]
+  if (!ov) return null
+  return ov.season
+}
+
+function getEffectiveEpisode(path: string): number | null {
+  const ov = ws.itemOverrides[path]
+  if (!ov || ov.episode === null) return null
+  const s = ov.season
+  return ov.episode + (s === 0 ? 0 : ws.episodeOffset)
+}
+
+function getMatchedEpisode(path: string): EpisodeInfo | null {
+  const eps = ws.metadata?.episodes
+  if (!eps) return null
+  const s = getEffectiveSeason(path)
+  const ep = getEffectiveEpisode(path)
+  if (s === null || ep === null) return null
+  return eps[`${s}:${ep}`] ?? null
+}
+
+function getSeasonTmdbMaxEp(season: number | null): number {
+  if (season === null || season <= 0 || !ws.metadata?.episodes) return 0
+  let max = 0
+  for (const e of Object.values(ws.metadata.episodes)) {
+    if (e.season === season && e.episode > max) max = e.episode
+  }
+  return max
+}
+
+interface SeasonCompletenessReport {
+  season: number
+  localCount: number
+  expectedCount: number | null
+  missing: number[]
+  extraOverTmdb: number[]
+  source: 'tmdb' | 'continuity'
+}
+
+const seasonCompleteness = computed<SeasonCompletenessReport[]>(() => {
+  if (!ws.metadata || ws.metadata.media_type !== 'tv') return []
+  const todayIso = new Date().toISOString().slice(0, 10)
+  const localBySeason = new Map<number, Set<number>>()
+
+  for (const pv of ws.parsedVideos) {
+    const ov = ws.itemOverrides[pv.path]
+    if (ov?.ignore) continue
+    const s = getEffectiveSeason(pv.path)
+    const ep = getEffectiveEpisode(pv.path)
+    if (s === null || s <= 0 || ep === null || ep <= 0) continue
+    if (!localBySeason.has(s)) localBySeason.set(s, new Set())
+    localBySeason.get(s)!.add(ep)
+    if (pv.episode_end && pv.episode_end > (pv.episode ?? 0)) {
+      const span = pv.episode_end - (pv.episode ?? 0)
+      for (let k = 1; k <= span; k++) {
+        localBySeason.get(s)!.add(ep + k)
+      }
+    }
+  }
+
+  const reports: SeasonCompletenessReport[] = []
+  const seasons = Array.from(localBySeason.keys()).sort((a, b) => a - b)
+
+  for (const s of seasons) {
+    const localSet = localBySeason.get(s)!
+    const tmdbSeasonEps = Object.values(ws.metadata.episodes || {}).filter(
+      (e) => e.season === s && e.episode > 0,
+    )
+    if (tmdbSeasonEps.length > 0) {
+      // Only count episodes that have already aired (or have unknown air_date)
+      const airedEps = tmdbSeasonEps.filter(
+        (e) => !e.air_date || e.air_date.slice(0, 10) <= todayIso,
+      )
+      const expectedSet = new Set(airedEps.map((e) => e.episode))
+      const missing = Array.from(expectedSet)
+        .filter((n) => !localSet.has(n))
+        .sort((a, b) => a - b)
+      const allTmdbSet = new Set(tmdbSeasonEps.map((e) => e.episode))
+      const extraOverTmdb = Array.from(localSet)
+        .filter((n) => !allTmdbSet.has(n))
+        .sort((a, b) => a - b)
+      reports.push({
+        season: s,
+        localCount: localSet.size,
+        expectedCount: expectedSet.size,
+        missing,
+        extraOverTmdb,
+        source: 'tmdb',
+      })
+    } else {
+      const maxEp = Math.max(...Array.from(localSet))
+      const missing: number[] = []
+      for (let n = 1; n <= maxEp; n++) {
+        if (!localSet.has(n)) missing.push(n)
+      }
+      reports.push({
+        season: s,
+        localCount: localSet.size,
+        expectedCount: null,
+        missing,
+        extraOverTmdb: [],
+        source: 'continuity',
+      })
+    }
+  }
+  return reports
+})
 
 function onDirSelected(path: string) {
   if (browseMode.value === 'source') ws.sourceDir = path
@@ -464,6 +610,16 @@ function actionLabel(act: string): string {
               class="w-16 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-mono dark:border-slate-700 dark:bg-slate-800"
             />
           </div>
+          <button
+            v-if="ws.metadata.media_type === 'tv' && hasAnyOvaOrSpecial"
+            :disabled="ws.aligningOva"
+            class="flex items-center gap-1 rounded-md bg-violet-50 px-2.5 py-1 font-medium text-violet-700 hover:bg-violet-100 disabled:opacity-50 dark:bg-violet-950/60 dark:text-violet-300 dark:hover:bg-violet-950"
+            title="根据 TMDB 播出时间窗与目标目录已有 Specials 自动计算 OVA 集号"
+            @click="ws.runSmartOvaAlign()"
+          >
+            <Sparkles class="h-3.5 w-3.5" />
+            {{ ws.aligningOva ? '对齐中...' : '智能对齐 OVA' }}
+          </button>
         </div>
 
         <div class="flex gap-2">
@@ -640,6 +796,44 @@ function actionLabel(act: string): string {
         </div>
       </div>
 
+      <!-- Season Completeness / Missing Episode Check Banner -->
+      <div
+        v-if="ws.metadata.media_type === 'tv' && (seasonCompleteness.length > 0 || ws.occupiedSpecialEpisodes.length > 0)"
+        class="space-y-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-sm dark:border-slate-800 dark:bg-slate-900"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-semibold text-slate-600 dark:text-slate-300">集数完整性检查：</span>
+          <template v-for="rep in seasonCompleteness" :key="rep.season">
+            <span
+              v-if="rep.missing.length === 0 && rep.extraOverTmdb.length === 0"
+              class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+            >
+              <CheckCircle2 class="h-3.5 w-3.5" />
+              Season {{ rep.season }} 完整（本地 {{ rep.localCount }}<template v-if="rep.expectedCount !== null"> / TMDB {{ rep.expectedCount }}</template> 集）
+            </span>
+            <span
+              v-else-if="rep.missing.length > 0"
+              class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+            >
+              <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+              Season {{ rep.season }} 疑似缺集（本地 {{ rep.localCount }}<template v-if="rep.expectedCount !== null"> / TMDB {{ rep.expectedCount }}</template> 集）：缺第 {{ formatEpRanges(rep.missing) }} 集
+            </span>
+            <span
+              v-if="rep.extraOverTmdb.length > 0"
+              class="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 font-medium text-sky-700 dark:bg-sky-950/60 dark:text-sky-300"
+            >
+              Season {{ rep.season }} 超出 TMDB 集数：第 {{ formatEpRanges(rep.extraOverTmdb) }} 集（可能是 OVA/特典）
+            </span>
+          </template>
+          <span
+            v-if="ws.occupiedSpecialEpisodes.length > 0"
+            class="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2.5 py-0.5 font-medium text-violet-700 dark:bg-violet-950/60 dark:text-violet-300"
+          >
+            目标 Specials 已存在：E{{ formatEpRanges(ws.occupiedSpecialEpisodes) }}（已自动避让）
+          </span>
+        </div>
+      </div>
+
       <!-- Main Videos Editable Table -->
       <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <table class="w-full text-left text-xs">
@@ -654,14 +848,71 @@ function actionLabel(act: string): string {
           </thead>
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
             <tr v-for="pv in ws.parsedVideos" :key="pv.path" class="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-              <td class="px-3 py-2 font-mono text-slate-700 dark:text-slate-200">
-                {{ pv.rel_path }}
-                <span
-                  v-if="pv.is_special_decimal"
-                  class="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+              <td class="px-3 py-2 text-slate-700 dark:text-slate-200">
+                <div class="font-mono break-all">
+                  {{ pv.rel_path }}
+                  <span
+                    v-if="pv.is_special_decimal"
+                    class="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                  >
+                    小数集 {{ pv.episode_raw }} · 已归 Specials (S00)
+                  </span>
+                  <span
+                    v-else-if="pv.has_ova_tag"
+                    class="ml-1.5 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-medium text-violet-800 dark:bg-violet-950 dark:text-violet-300"
+                  >
+                    OVA / 特典
+                  </span>
+                </div>
+
+                <!-- Inline TMDB Episode Match Info & Specials Quick Picker -->
+                <div
+                  v-if="ws.metadata.media_type === 'tv' && !ws.itemOverrides[pv.path].ignore"
+                  class="mt-1 flex flex-wrap items-center gap-2 text-[11px]"
                 >
-                  小数集 {{ pv.episode_raw }} · 已归 Specials (S00)
-                </span>
+                  <template v-if="ws.itemOverrides[pv.path].season === 0 && tmdbSpecialsList.length > 0">
+                    <select
+                      :value="ws.itemOverrides[pv.path].episode ?? ''"
+                      class="max-w-md rounded border border-violet-200 bg-violet-50/70 px-2 py-0.5 text-[11px] text-violet-800 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-200"
+                      @change="(e) => { const v = Number((e.target as HTMLSelectElement).value); if (!Number.isNaN(v)) ws.itemOverrides[pv.path].episode = v }"
+                    >
+                      <option value="" disabled>选择对应的 TMDB Specials 集...</option>
+                      <option
+                        v-for="sp in tmdbSpecialsList"
+                        :key="sp.episode"
+                        :value="sp.episode"
+                      >
+                        S00E{{ String(sp.episode).padStart(2, '0') }} · {{ sp.title || '未命名特典' }}<template v-if="sp.air_date"> ({{ sp.air_date }})</template>
+                      </option>
+                    </select>
+                  </template>
+                  <template v-else-if="getMatchedEpisode(pv.path)">
+                    <span class="text-slate-500 dark:text-slate-400">
+                      TMDB: S{{ String(getEffectiveSeason(pv.path) ?? 0).padStart(2, '0') }}E{{ String(getEffectiveEpisode(pv.path) ?? 0).padStart(2, '0') }}
+                      · {{ getMatchedEpisode(pv.path)?.title || '无标题' }}
+                      <span v-if="getMatchedEpisode(pv.path)?.air_date" class="text-slate-400">
+                        ({{ getMatchedEpisode(pv.path)?.air_date }})
+                      </span>
+                    </span>
+                  </template>
+                  <template
+                    v-else-if="
+                      (getEffectiveSeason(pv.path) ?? 0) > 0 &&
+                      getSeasonTmdbMaxEp(getEffectiveSeason(pv.path)) > 0 &&
+                      (getEffectiveEpisode(pv.path) ?? 0) > getSeasonTmdbMaxEp(getEffectiveSeason(pv.path))
+                    "
+                  >
+                    <span class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                      TMDB 第 {{ getEffectiveSeason(pv.path) }} 季仅 {{ getSeasonTmdbMaxEp(getEffectiveSeason(pv.path)) }} 集，此集可能应归入 Specials (季号 0)
+                    </span>
+                  </template>
+                  <span
+                    v-if="ws.ovaNotes[pv.path]"
+                    class="text-[10px] text-violet-600 dark:text-violet-400"
+                  >
+                    {{ ws.ovaNotes[pv.path] }}
+                  </span>
+                </div>
               </td>
               <td class="px-3 py-2">
                 <input
@@ -676,6 +927,7 @@ function actionLabel(act: string): string {
                   type="number"
                   min="0"
                   class="w-16 rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono dark:border-slate-700 dark:bg-slate-800"
+                  @change="ws.ensureSeasonMetadataLoaded(ws.itemOverrides[pv.path].season ?? 1)"
                 />
               </td>
               <td class="px-3 py-2">
@@ -1018,7 +1270,7 @@ function actionLabel(act: string): string {
       :suggested-queries="ws.searchQueries"
       @close="showMetaSearch = false"
       @pick-candidate="async (c) => { await ws.selectCandidate(c); showMetaSearch = false }"
-      @pick-detail="(m) => { ws.metadata = m; showMetaSearch = false }"
+      @pick-detail="async (m) => { await ws.applyMetadataDetail(m); showMetaSearch = false }"
     />
   </div>
 </template>

@@ -126,6 +126,7 @@ export interface ParsedMediaItem {
   episode_end: number | null
   episode_raw: string | null
   is_special_decimal: boolean
+  has_ova_tag?: boolean
   parser_used: 'anitopy' | 'guessit' | 'regex'
 }
 
@@ -201,6 +202,32 @@ export interface EpisodeOverride {
   subgroup: string | null
   episode_title: string | null
   ignore: boolean
+}
+
+export interface OvaAlignItemInput {
+  src_path: string
+  filename: string
+  rel_path: string
+  season: number | null
+  episode: number | null
+  has_ova_tag: boolean
+  is_special_decimal: boolean
+  episode_raw: string | null
+  ignore: boolean
+}
+
+export interface OvaAlignSuggestion {
+  src_path: string
+  season: number
+  episode: number
+  reason: string
+  matched_title: string | null
+  matched_air_date: string | null
+}
+
+export interface OvaAlignResult {
+  suggestions: OvaAlignSuggestion[]
+  occupied_special_episodes: number[]
 }
 
 export interface PlanIssue {
@@ -408,6 +435,20 @@ export const api = {
       body: fd,
     })
   },
+
+  alignOva: (payload: {
+    root_dir: string
+    metadata: MediaMetadata
+    mode: 'rename' | 'safe_move' | 'copy' | 'hardlink'
+    target_base_dir?: string | null
+    profile_name?: string | null
+    rename_root_folder?: boolean
+    items: OvaAlignItemInput[]
+  }) =>
+    request<OvaAlignResult>('/api/v1/workspace/align-ova', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   previewWorkspace: (payload: {
     root_dir: string

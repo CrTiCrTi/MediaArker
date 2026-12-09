@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.core.metadata.base import MediaMetadata, SearchCandidate
+from app.core.ova_matcher import OvaAlignItemInput, OvaAlignResult
 from app.core.parser import ParsedMediaItem
 from app.core.renamer.planner import EpisodeOverride, ExecutionPlan
 from app.core.scanner import ScanResult
@@ -76,6 +77,16 @@ class PreviewRequest(BaseModel):
     extra_video_actions: dict[str, Literal["ignore", "extras", "specials"]] | None = None
     protected_dir_actions: dict[str, Literal["keep", "extras", "skip"]] | None = None
     attachment_actions: dict[str, Literal["keep", "extras", "skip"]] | None = None
+
+
+class OvaAlignRequest(BaseModel):
+    root_dir: str
+    metadata: MediaMetadata
+    mode: Literal["rename", "safe_move", "copy", "hardlink"] = "rename"
+    target_base_dir: str | None = None
+    profile_name: str | None = None
+    rename_root_folder: bool = True
+    items: list[OvaAlignItemInput] = Field(default_factory=list)
 
 
 class ExecuteJobRequest(BaseModel):

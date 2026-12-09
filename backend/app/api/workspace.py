@@ -10,13 +10,16 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 
 from app.core.metadata.base import MediaMetadata, SearchCandidate
 from app.core.metadata.resolver import MetadataResolver
+from app.core.ova_matcher import OvaAlignResult, align_ova_episodes
 from app.core.parser import CJK_RE, _clean_title_from_folder, _infer_season_from_text, parse_media_filename
 from app.core.path_utils import assert_path_allowed
 from app.core.renamer.planner import ExecutionPlan, build_rename_plan
+from app.core.renamer.template import render_template
 from app.core.scanner import scan_directory
 from app.core.subtitle.archive import ARCHIVE_EXTENSIONS, UnsafeArchiveError
 from app.core.subtitle.matcher import import_external_subtitles, match_same_dir_subtitles
 from app.models.schemas import (
+    OvaAlignRequest,
     PreviewRequest,
     ScanRequest,
     ScanResponse,
@@ -331,6 +334,52 @@ async def get_metadata_detail(
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/workspace/align-ova", response_model=OvaAlignResult)
+async def align_workspace_ova(payload: OvaAlignRequest, request: Request) -> OvaAlignResult:
+    cfg = request.app.state.config_manager.get()
+    try:
+        resolved = assert_path_allowed(payload.root_dir)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    profile_key = payload.profile_name or cfg.renamer.active_profile
+    profile = cfg.renamer.profiles.get(profile_key) or next(iter(cfg.renamer.profiles.values()))
+    folder_tpl = (
+        profile.tv_folder_template
+        if payload.metadata.media_type == "tv"
+        else profile.movie_folder_template
+    )
+    rendered_root_name = render_template(
+        folder_tpl,
+        {
+            "title": payload.metadata.title,
+            "original_title": payload.metadata.original_title,
+            "year": payload.metadata.year,
+        },
+        forbidden_char_mode=cfg.renamer.forbidden_char_mode,
+        normalize_brackets=cfg.renamer.normalize_brackets,
+        custom_rules=cfg.renamer.custom_regex_rules,
+    )
+
+    target_root: Path | None = None
+    if payload.mode != "rename" and payload.target_base_dir:
+        try:
+            base = assert_path_allowed(payload.target_base_dir)
+            target_root = base / rendered_root_name
+        except PermissionError:
+            target_root = None
+    elif payload.rename_root_folder and rendered_root_name:
+        target_root = resolved.parent / rendered_root_name
+    else:
+        target_root = resolved
+
+    return align_ova_episodes(
+        payload.items,
+        payload.metadata,
+        target_root=target_root,
+    )
 
 
 @router.post("/workspace/preview", response_model=ExecutionPlan)

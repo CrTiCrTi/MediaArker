@@ -210,11 +210,11 @@ class TmdbClient:
                 if "season_number" in s
             ]
             meta.seasons = sorted(set(available_seasons))
-            target_seasons = (
-                [s for s in seasons if s in meta.seasons]
-                if seasons is not None
-                else [s for s in meta.seasons if s > 0][:5]
-            )
+            if seasons is not None:
+                target_seasons = [s for s in seasons if s in meta.seasons]
+            else:
+                regular = [s for s in meta.seasons if s > 0][:5]
+                target_seasons = ([0] if 0 in meta.seasons else []) + regular
             for season_num in target_seasons:
                 await self._populate_season_episodes(meta, source_id, season_num)
 

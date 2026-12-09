@@ -70,6 +70,9 @@ SPECIAL_PREFIX_EP_RE = re.compile(
 STANDALONE_OVA_TAG_RE = re.compile(
     r"(?i)(?:\[\s*(?:OVA|OAD)\s*\]|【\s*(?:OVA|OAD)\s*】)"
 )
+PAREN_OVA_HINT_RE = re.compile(
+    r"(?i)(?:\(\s*(?:OVA|OAD|SP|SPECIAL)\s*\)|(?:^|[\s._\-\[\]()【】])(?:OVA|OAD)(?:\d|\b))"
+)
 
 # Explicit square-bracketed episode token e.g. [01], [03v2], [12.5], [01-02], [11(OVA)], [12END]
 _EP_BRACKET_SUFFIX = (
@@ -157,6 +160,7 @@ class ParsedMediaItem(BaseModel):
     episode_end: int | None = None
     episode_raw: str | None = None
     is_special_decimal: bool = False
+    has_ova_tag: bool = False
     parser_used: Literal["anitopy", "guessit", "regex"] = "anitopy"
 
 
@@ -601,6 +605,8 @@ def parse_media_filename(
         elif season is None:
             season = 1
 
+    has_ova_tag = bool(is_explicit_special or PAREN_OVA_HINT_RE.search(rest_stem))
+
     return ParsedMediaItem(
         path=str(path_obj),
         rel_path=rel_path,
@@ -614,5 +620,6 @@ def parse_media_filename(
         episode_end=episode_end,
         episode_raw=episode_raw,
         is_special_decimal=is_special_decimal,
+        has_ova_tag=has_ova_tag,
         parser_used=parser_used,
     )
