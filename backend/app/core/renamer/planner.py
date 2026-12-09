@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import os
+import re
 import uuid
-from pathlib import Path
+from collections import Counter
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -13,13 +16,14 @@ from app.core.migrator.merger import (
     expand_protected_dir_files,
     get_destination_free_bytes,
 )
-from app.core.parser import ParsedMediaItem
+from app.core.parser import ParsedMediaItem, _infer_season_from_folder
 from app.core.path_utils import (
     is_case_only_rename,
     is_same_filesystem,
     normalize_case_key,
     safe_exists,
     to_display_path,
+    to_os_path,
 )
 from app.core.renamer.sanitizer import build_safe_stem, utf8_byte_len
 from app.core.renamer.template import render_template
@@ -29,6 +33,21 @@ from app.core.subtitle.matcher import (
     assign_disambiguated_suffixes,
     match_same_dir_subtitles,
 )
+
+
+PURE_SEASON_DIR_RE = re.compile(r"(?i)^(?:season\s*\d+|s0*\d{1,2}|specials?)$")
+
+
+def _dir_already_has_season_subdirs(dir_path: Path) -> bool:
+    """Return True if dir_path already contains Season N / Specials child folders."""
+    try:
+        with os.scandir(to_os_path(dir_path)) as it:
+            for child in it:
+                if child.is_dir(follow_symlinks=False) and PURE_SEASON_DIR_RE.match(child.name):
+                    return True
+    except OSError:
+        return False
+    return False
 
 
 class EpisodeOverride(BaseModel):
@@ -229,6 +248,18 @@ def build_rename_plan(
 
     operations: list[PlanOperation] = []
     dir_case_renames: dict[str, PlanOperation] = {}
+    dir_seasons: dict[str, Counter[int]] = {}
+    batch_seasons: Counter[int] = Counter()
+
+    def _format_season_folder(s_num: int) -> str:
+        if s_num == 0:
+            return profile.specials_folder_name
+        return render_template(
+            profile.season_folder_template,
+            {"season": s_num},
+            forbidden_char_mode=forbidden_mode,
+            normalize_brackets=normalize_brackets,
+        )
 
     for u_sub in unmatched_subs:
         issues.append(
@@ -325,6 +356,13 @@ def build_rename_plan(
                 )
                 continue
 
+            batch_seasons[season_num] += 1
+            if entry.parent_rel:
+                p_parts = PurePosixPath(entry.parent_rel).parts
+                for idx in range(len(p_parts)):
+                    prefix = "/".join(p_parts[: idx + 1]).lower()
+                    dir_seasons.setdefault(prefix, Counter())[season_num] += 1
+
             ep_meta = metadata.get_episode(season_num, ep_num)
             ep_title = (
                 override.episode_title
@@ -335,15 +373,7 @@ def build_rename_plan(
             if not is_transfer_mode and keep_in_current_folder:
                 dest_dir = Path(entry.path).parent
             else:
-                if season_num == 0:
-                    season_folder = profile.specials_folder_name
-                else:
-                    season_folder = render_template(
-                        profile.season_folder_template,
-                        {"season": season_num},
-                        forbidden_char_mode=forbidden_mode,
-                        normalize_brackets=normalize_brackets,
-                    )
+                season_folder = _format_season_folder(season_num)
                 dest_dir = target_root / season_folder
                 _register_dir_case_check(dest_dir)
 
@@ -504,13 +534,63 @@ def build_rename_plan(
                 )
             )
 
-    # Extra videos explicitly moved to Extras/ (preserve relative subpath to avoid multi-season collisions)
+    def _resolve_entry_season(parent_rel: str) -> int:
+        if parent_rel:
+            p_parts = PurePosixPath(parent_rel).parts
+            for idx in range(len(p_parts), 0, -1):
+                prefix = "/".join(p_parts[:idx]).lower()
+                if prefix in dir_seasons:
+                    return dir_seasons[prefix].most_common(1)[0][0]
+            for part in reversed(p_parts):
+                inferred = _infer_season_from_folder(part, is_subfolder=True)
+                if inferred is not None:
+                    return inferred
+        if season_override is not None:
+            return season_override
+        if batch_seasons:
+            return batch_seasons.most_common(1)[0][0]
+        return 1
+
+    def _build_extras_rel(
+        entry_rel: str,
+        parent_rel: str,
+        *,
+        is_dir: bool = False,
+        src_path: str = "",
+    ) -> str:
+        """
+        Compute Extras/ relative destination preserving original structure.
+        For TV shows, ALWAYS nest under a season folder (e.g. Extras/Season 1/SPs,
+        Extras/Season 2/CDs) so adding later seasons never collides with earlier Extras.
+        """
+        if media_type != "tv":
+            if is_dir and entry_rel.lower() == "extras":
+                return "Extras"
+            return f"Extras/{entry_rel}"
+
+        s_num = _resolve_entry_season(parent_rel)
+        season_folder = _format_season_folder(s_num)
+        parts = list(PurePosixPath(entry_rel).parts)
+
+        if is_dir and len(parts) == 1 and parts[0].lower() == "extras":
+            if src_path and _dir_already_has_season_subdirs(Path(src_path)):
+                return "Extras"
+            return f"Extras/{season_folder}"
+
+        if parts and PURE_SEASON_DIR_RE.match(parts[0]):
+            tail = "/".join(parts[1:])
+            return f"Extras/{season_folder}/{tail}" if tail else f"Extras/{season_folder}"
+
+        return f"Extras/{season_folder}/{entry_rel}"
+
+    # Extra videos explicitly moved to Extras/ (always season-scoped for TV shows)
     if extra_video_actions:
         extra_map = {normalize_case_key(k): v for k, v in extra_video_actions.items()}
         for ev in scan_result.extra_videos:
             ev_act = extra_map.get(normalize_case_key(ev.path), "ignore")
             if ev_act == "extras":
-                dst_ev = target_root / "Extras" / Path(ev.rel_path)
+                dst_ev_rel = _build_extras_rel(ev.rel_path, ev.parent_rel)
+                dst_ev = target_root / Path(dst_ev_rel)
                 operations.append(
                     PlanOperation(
                         item_type="attachment",
@@ -543,13 +623,12 @@ def build_rename_plan(
             continue
 
         if p_act == "extras":
-            # Keep original relative folder path inside Extras/ (e.g. CDs -> Extras/CDs,
-            # S1/Extras -> Extras/S1/Extras, S2/Extras -> Extras/S2/Extras),
-            # only collapsing top-level Extras -> Extras to avoid Extras/Extras.
-            if pdir.rel_path.lower() == "extras":
-                dest_rel_prefix = "Extras"
-            else:
-                dest_rel_prefix = f"Extras/{pdir.rel_path}"
+            dest_rel_prefix = _build_extras_rel(
+                pdir.rel_path,
+                pdir.parent_rel,
+                is_dir=True,
+                src_path=pdir.path,
+            )
 
             dst_dir = target_root / Path(dest_rel_prefix)
             if normalize_case_key(pdir.path) == normalize_case_key(dst_dir):
@@ -567,10 +646,14 @@ def build_rename_plan(
                     )
                 continue
 
+            src_dir_resolved = Path(pdir.path).resolve()
+            dst_dir_resolved = dst_dir.resolve()
+            dst_inside_src = src_dir_resolved in dst_dir_resolved.parents
             needs_file_expand = (
                 is_transfer_mode
                 or merged_existing_show
                 or safe_exists(dst_dir)
+                or dst_inside_src
             )
             if needs_file_expand:
                 for src_f, dst_f, rel_f, fsize in expand_protected_dir_files(
@@ -644,7 +727,8 @@ def build_rename_plan(
         if a_act == "skip":
             continue
         if a_act == "extras":
-            dst_att = target_root / "Extras" / Path(att.rel_path)
+            dst_att_rel = _build_extras_rel(att.rel_path, att.parent_rel)
+            dst_att = target_root / Path(dst_att_rel)
         elif root_changed:
             dst_att = target_root / Path(att.rel_path)
         else:

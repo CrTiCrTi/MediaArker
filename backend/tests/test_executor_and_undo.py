@@ -290,8 +290,8 @@ async def test_protected_dir_actions_skip_and_map_sps_to_extras_with_undo(tmp_pa
 
     renamed_root = workspace / "86-不存在的战区- (2021)"
     assert (renamed_root / "Season 1" / "[UHA] 86-不存在的战区- S01E01.mkv").read_bytes() == b"ep1"
-    # SPs moved into Extras/SPs/ preserving original subfolder structure
-    assert (renamed_root / "Extras" / "SPs" / "NCOP01.mkv").read_bytes() == b"ncop"
+    # SPs moved into Extras/Season 1/SPs/ so later seasons never collide
+    assert (renamed_root / "Extras" / "Season 1" / "SPs" / "NCOP01.mkv").read_bytes() == b"ncop"
     assert not (renamed_root / "SPs").exists()
     # Skipped CDs & Scans remain untouched in original folder, NOT moved to target
     assert not (renamed_root / "CDs").exists()
@@ -402,9 +402,9 @@ async def test_all_to_extras_merges_dirs_and_attachments_cleanly_with_undo(tmp_p
     assert res.status == "completed"
 
     renamed_root = workspace / "86-不存在的战区- (2021)"
-    assert (renamed_root / "Extras" / "SPs" / "NCOP.mkv").read_bytes() == b"ncop"
-    assert (renamed_root / "Extras" / "CDs" / "OST.flac").read_bytes() == b"ost"
-    assert (renamed_root / "Extras" / "[UHA] EIGHTY SIX [Fonts].7z").read_bytes() == b"fonts"
+    assert (renamed_root / "Extras" / "Season 1" / "SPs" / "NCOP.mkv").read_bytes() == b"ncop"
+    assert (renamed_root / "Extras" / "Season 1" / "CDs" / "OST.flac").read_bytes() == b"ost"
+    assert (renamed_root / "Extras" / "Season 1" / "[UHA] EIGHTY SIX [Fonts].7z").read_bytes() == b"fonts"
 
     undo_res = await execute_undo(res.batch_id, db)
     assert undo_res.status == "undone"
@@ -481,3 +481,82 @@ async def test_multi_season_extras_and_attachments_no_collision_with_undo(tmp_pa
     assert undo_res.status == "undone"
     assert not renamed_root.exists()
     assert _snapshot_tree(workspace) == before
+
+
+@pytest.mark.asyncio
+async def test_sequential_season1_then_season2_merge_extras_no_collision(tmp_path: Path):
+    """Organizing Season 1 first puts Extras under Extras/Season 1/..., so merging Season 2 later lands under Extras/Season 2/... with zero collisions."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    src_s1 = tmp_path / "downloads" / "Show_S1"
+    src_s2 = tmp_path / "downloads" / "Show_S2"
+    archive_base = tmp_path / "archive"
+    archive_base.mkdir(parents=True)
+
+    (src_s1 / "SPs").mkdir(parents=True)
+    (src_s1 / "Extras").mkdir(parents=True)
+    (src_s1 / "[VCB-Studio] Show [01].mkv").write_bytes(b"s1e1")
+    (src_s1 / "SPs" / "NCOP.mkv").write_bytes(b"s1-ncop")
+    (src_s1 / "Extras" / "Menu.mkv").write_bytes(b"s1-menu")
+    (src_s1 / "README.txt").write_bytes(b"s1-readme")
+
+    (src_s2 / "SPs").mkdir(parents=True)
+    (src_s2 / "Extras").mkdir(parents=True)
+    (src_s2 / "[VCB-Studio] Show 2 [01].mkv").write_bytes(b"s2e1")
+    (src_s2 / "SPs" / "NCOP.mkv").write_bytes(b"s2-ncop")
+    (src_s2 / "Extras" / "Menu.mkv").write_bytes(b"s2-menu")
+    (src_s2 / "README.txt").write_bytes(b"s2-readme")
+
+    meta = MediaMetadata(source="tmdb", source_id="999", media_type="tv", title="示例番剧", year=2024)
+    cfg = AppConfig()
+
+    # Step 1: Archive Season 1
+    scan1 = scan_directory(src_s1)
+    parsed1 = [parse_media_filename(v.path, root_dir=src_s1) for v in scan1.main_videos]
+    plan1 = build_rename_plan(
+        scan_result=scan1,
+        parsed_videos=parsed1,
+        metadata=meta,
+        config=cfg,
+        mode="copy",
+        target_base_dir=archive_base,
+        protected_dir_actions={
+            str(src_s1 / "SPs"): "extras",
+            str(src_s1 / "Extras"): "extras",
+        },
+        attachment_actions={str(src_s1 / "README.txt"): "extras"},
+    )
+    assert plan1.can_execute is True
+    res1 = await execute_rename_plan(plan1, db, verify_mode=cfg.migration.verify_mode)
+    assert res1.status == "completed"
+
+    # Step 2: Later merge Season 2 into the same show directory
+    scan2 = scan_directory(src_s2)
+    parsed2 = [parse_media_filename(v.path, root_dir=src_s2) for v in scan2.main_videos]
+    plan2 = build_rename_plan(
+        scan_result=scan2,
+        parsed_videos=parsed2,
+        metadata=meta,
+        config=cfg,
+        mode="copy",
+        target_base_dir=archive_base,
+        protected_dir_actions={
+            str(src_s2 / "SPs"): "extras",
+            str(src_s2 / "Extras"): "extras",
+        },
+        attachment_actions={str(src_s2 / "README.txt"): "extras"},
+    )
+    assert plan2.can_execute is True, f"Unexpected collisions on S2 merge: {plan2.issues}"
+    res2 = await execute_rename_plan(plan2, db, verify_mode=cfg.migration.verify_mode)
+    assert res2.status == "completed"
+
+    show_root = archive_base / "示例番剧 (2024)"
+    assert (show_root / "Season 1" / "[VCB-Studio] 示例番剧 S01E01.mkv").read_bytes() == b"s1e1"
+    assert (show_root / "Season 2" / "[VCB-Studio] 示例番剧 S02E01.mkv").read_bytes() == b"s2e1"
+    assert (show_root / "Extras" / "Season 1" / "SPs" / "NCOP.mkv").read_bytes() == b"s1-ncop"
+    assert (show_root / "Extras" / "Season 1" / "Menu.mkv").read_bytes() == b"s1-menu"
+    assert (show_root / "Extras" / "Season 1" / "README.txt").read_bytes() == b"s1-readme"
+    assert (show_root / "Extras" / "Season 2" / "SPs" / "NCOP.mkv").read_bytes() == b"s2-ncop"
+    assert (show_root / "Extras" / "Season 2" / "Menu.mkv").read_bytes() == b"s2-menu"
+    assert (show_root / "Extras" / "Season 2" / "README.txt").read_bytes() == b"s2-readme"
