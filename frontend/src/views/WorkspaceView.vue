@@ -529,18 +529,18 @@ function actionLabel(act: string): string {
             <div
               v-for="d in protectedDirs"
               :key="d.path"
-              class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-xs dark:bg-slate-800/60"
+              class="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-slate-800/60"
             >
-              <div class="flex items-center gap-2 font-mono">
+              <div class="min-w-0 flex-1 font-mono break-all">
                 <span class="font-semibold text-emerald-700 dark:text-emerald-300">{{ d.rel_path }}/</span>
-                <span class="text-slate-400">({{ formatBytes(d.size) }})</span>
+                <span class="ml-1.5 whitespace-nowrap text-slate-400">({{ formatBytes(d.size) }})</span>
               </div>
               <select
                 v-model="ws.protectedDirActions[d.path]"
-                class="rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+                class="w-48 shrink-0 rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
               >
                 <option value="keep">随行保留（原名）</option>
-                <option value="extras">移入 Extras/{{ d.rel_path }}/（保留原结构）</option>
+                <option value="extras">移入 Extras/（保留原结构）</option>
                 <option value="skip">跳过（留在原处不带走）</option>
               </select>
             </div>
@@ -554,12 +554,12 @@ function actionLabel(act: string): string {
           <div
             v-for="ev in extraVideos"
             :key="ev.path"
-            class="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-1.5 text-xs dark:bg-slate-800/60"
+            class="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-slate-800/60"
           >
-            <span class="truncate font-mono">{{ ev.rel_path }}</span>
+            <span class="min-w-0 flex-1 break-all font-mono">{{ ev.rel_path }}</span>
             <select
               v-model="ws.extraVideoActions[ev.path]"
-              class="rounded border border-slate-200 bg-white px-2 py-0.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+              class="w-40 shrink-0 rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
             >
               <option value="ignore">忽略（原地不动）</option>
               <option value="extras">移入 Extras/</option>
@@ -597,15 +597,18 @@ function actionLabel(act: string): string {
             <div
               v-for="att in attachments"
               :key="att.path"
-              class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-xs dark:bg-slate-800/60"
+              class="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-slate-800/60"
             >
-              <div class="flex min-w-0 items-center gap-2 font-mono">
-                <span class="truncate text-slate-700 dark:text-slate-200">{{ att.rel_path }}</span>
-                <span class="shrink-0 text-slate-400">({{ formatBytes(att.size) }})</span>
+              <div class="min-w-0 flex-1 font-mono break-all">
+                <div v-if="att.parent_rel" class="text-[11px] text-slate-400">
+                  {{ att.parent_rel }}/
+                </div>
+                <span class="font-medium text-slate-700 dark:text-slate-200">{{ att.name }}</span>
+                <span class="ml-1.5 whitespace-nowrap text-slate-400">({{ formatBytes(att.size) }})</span>
               </div>
               <select
                 v-model="ws.attachmentActions[att.path]"
-                class="rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+                class="w-44 shrink-0 rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
               >
                 <option value="keep">随行保留（原名）</option>
                 <option value="extras">移入 Extras/</option>
