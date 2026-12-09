@@ -504,13 +504,13 @@ def build_rename_plan(
                 )
             )
 
-    # Extra videos explicitly moved to Extras/
+    # Extra videos explicitly moved to Extras/ (preserve relative subpath to avoid multi-season collisions)
     if extra_video_actions:
         extra_map = {normalize_case_key(k): v for k, v in extra_video_actions.items()}
         for ev in scan_result.extra_videos:
             ev_act = extra_map.get(normalize_case_key(ev.path), "ignore")
             if ev_act == "extras":
-                dst_ev = target_root / "Extras" / ev.name
+                dst_ev = target_root / "Extras" / Path(ev.rel_path)
                 operations.append(
                     PlanOperation(
                         item_type="attachment",
@@ -543,9 +543,10 @@ def build_rename_plan(
             continue
 
         if p_act == "extras":
-            # Keep original folder name inside Extras/ (e.g. CDs -> Extras/CDs, SPs -> Extras/SPs),
-            # while avoiding Extras/Extras when the folder is already named Extras.
-            if pdir.name.lower() == "extras":
+            # Keep original relative folder path inside Extras/ (e.g. CDs -> Extras/CDs,
+            # S1/Extras -> Extras/S1/Extras, S2/Extras -> Extras/S2/Extras),
+            # only collapsing top-level Extras -> Extras to avoid Extras/Extras.
+            if pdir.rel_path.lower() == "extras":
                 dest_rel_prefix = "Extras"
             else:
                 dest_rel_prefix = f"Extras/{pdir.rel_path}"
@@ -643,7 +644,7 @@ def build_rename_plan(
         if a_act == "skip":
             continue
         if a_act == "extras":
-            dst_att = target_root / "Extras" / att.name
+            dst_att = target_root / "Extras" / Path(att.rel_path)
         elif root_changed:
             dst_att = target_root / Path(att.rel_path)
         else:

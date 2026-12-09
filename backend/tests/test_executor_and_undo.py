@@ -410,3 +410,74 @@ async def test_all_to_extras_merges_dirs_and_attachments_cleanly_with_undo(tmp_p
     assert undo_res.status == "undone"
     assert not renamed_root.exists()
     assert _snapshot_tree(workspace) == before
+
+
+@pytest.mark.asyncio
+async def test_multi_season_extras_and_attachments_no_collision_with_undo(tmp_path: Path):
+    """Multi-season BD packs (S1/Extras + S2/Extras, S1/README.txt + S2/README.txt, S1/NCOP + S2/NCOP) must not collide."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    workspace = tmp_path / "lib"
+    raw_show = workspace / "为美好世界献上祝福[VCB-Studio] KonoSuba"
+    (raw_show / "Season 1" / "Extras").mkdir(parents=True)
+    (raw_show / "Season 2" / "Extras").mkdir(parents=True)
+    (raw_show / "Season 1" / "[VCB-Studio] KonoSuba [01].mkv").write_bytes(b"s1e1")
+    (raw_show / "Season 2" / "[VCB-Studio] KonoSuba 2 [01].mkv").write_bytes(b"s2e1")
+    (raw_show / "Season 1" / "Extras" / "Menu.mkv").write_bytes(b"s1-menu")
+    (raw_show / "Season 2" / "Extras" / "Menu.mkv").write_bytes(b"s2-menu")
+    s1_ncop = raw_show / "Season 1" / "NCOP.mkv"
+    s2_ncop = raw_show / "Season 2" / "NCOP.mkv"
+    s1_ncop.write_bytes(b"s1-ncop")
+    s2_ncop.write_bytes(b"s2-ncop")
+    s1_readme = raw_show / "Season 1" / "README.txt"
+    s2_readme = raw_show / "Season 2" / "README.txt"
+    s1_readme.write_bytes(b"s1-readme")
+    s2_readme.write_bytes(b"s2-readme")
+
+    before = _snapshot_tree(workspace)
+
+    meta = MediaMetadata(source="tmdb", source_id="65844", media_type="tv", title="为美好的世界献上祝福！", year=2016)
+    cfg = AppConfig()
+    scan = scan_directory(raw_show)
+    parsed = [
+        parse_media_filename(v.path, root_dir=raw_show, sibling_video_count=len(scan.main_videos))
+        for v in scan.main_videos
+    ]
+
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        rename_root_folder=True,
+        protected_dir_actions={
+            str(raw_show / "Season 1" / "Extras"): "extras",
+            str(raw_show / "Season 2" / "Extras"): "extras",
+        },
+        extra_video_actions={
+            str(s1_ncop): "extras",
+            str(s2_ncop): "extras",
+        },
+        attachment_actions={
+            str(s1_readme): "extras",
+            str(s2_readme): "extras",
+        },
+    )
+    assert plan.can_execute is True, f"Unexpected collisions: {plan.issues}"
+
+    res = await execute_rename_plan(plan, db)
+    assert res.status == "completed"
+
+    renamed_root = workspace / "为美好的世界献上祝福！ (2016)"
+    assert (renamed_root / "Extras" / "Season 1" / "Extras" / "Menu.mkv").read_bytes() == b"s1-menu"
+    assert (renamed_root / "Extras" / "Season 2" / "Extras" / "Menu.mkv").read_bytes() == b"s2-menu"
+    assert (renamed_root / "Extras" / "Season 1" / "NCOP.mkv").read_bytes() == b"s1-ncop"
+    assert (renamed_root / "Extras" / "Season 2" / "NCOP.mkv").read_bytes() == b"s2-ncop"
+    assert (renamed_root / "Extras" / "Season 1" / "README.txt").read_bytes() == b"s1-readme"
+    assert (renamed_root / "Extras" / "Season 2" / "README.txt").read_bytes() == b"s2-readme"
+
+    undo_res = await execute_undo(res.batch_id, db)
+    assert undo_res.status == "undone"
+    assert not renamed_root.exists()
+    assert _snapshot_tree(workspace) == before
