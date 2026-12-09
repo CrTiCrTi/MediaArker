@@ -304,3 +304,49 @@ def test_decimal_ova_special_episode_auto_routed_to_season_0_no_collision(tmp_pa
         assert "Season 1/[Airota&Nekomoe kissaten&VCB-Studio] 爱书的下克上 S01E14.mkv" in dst_rels
         assert "Specials/[Airota&Nekomoe kissaten&VCB-Studio] 爱书的下克上 S00E01.mkv" in dst_rels
         assert any(r.startswith("Specials/") and "S00E01" in r and r.endswith(".ass") for r in dst_rels)
+
+
+def test_ova_and_oad_prefixed_episodes_auto_routed_to_season_0_no_collision(tmp_path: Path):
+    """[OVA01..06] alongside [01..06] must map to Specials S00E01..06 instead of colliding with S01E01..06."""
+    from app.config import AppConfig
+    from app.core.metadata.base import MediaMetadata
+    from app.core.renamer.planner import build_rename_plan
+    from app.core.subtitle.matcher import match_same_dir_subtitles
+
+    root = tmp_path / "出包王女 [VCB-Studio] To LOVE-Ru"
+    root.mkdir()
+    for ep in range(1, 4):
+        v = root / f"[VCB-Studio] To LOVE-Ru [{ep:02d}][Ma10p_1080p][x265_flac_aac].mkv"
+        v.write_bytes(f"ep{ep}".encode())
+        (root / f"{v.stem}.sc.ass").write_text("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,简体\n", encoding="utf-8")
+        ova = root / f"[VCB-Studio] To LOVE-Ru [OVA{ep:02d}][Ma10p_1080p][x265_flac].mkv"
+        ova.write_bytes(f"ova{ep}".encode())
+        (root / f"{ova.stem}.sc.ass").write_text("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,简体\n", encoding="utf-8")
+
+    scan = scan_directory(root)
+    parsed = [
+        parse_media_filename(v.path, root_dir=root, sibling_video_count=len(scan.main_videos))
+        for v in scan.main_videos
+    ]
+    cfg = AppConfig()
+    bindings = match_same_dir_subtitles(scan.main_videos, parsed, scan.subtitles, cfg.subtitle)
+    meta = MediaMetadata(source="tmdb", source_id="30981", media_type="tv", title="出包王女", year=2008)
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        subtitle_bindings=bindings,
+        rename_root_folder=True,
+    )
+    assert plan.can_execute is True
+    dst_rels = {op.dst_rel for op in plan.operations}
+    for ep in range(1, 4):
+        assert f"Season 1/[VCB-Studio] 出包王女 S01E{ep:02d}.mkv" in dst_rels
+        assert f"Specials/[VCB-Studio] 出包王女 S00E{ep:02d}.mkv" in dst_rels
+
+    # Additional OVA/OAD variants
+    assert (parse_media_filename("[VCB-Studio] Show [OAD01][Ma10p_1080p].mkv").season, parse_media_filename("[VCB-Studio] Show [OAD01][Ma10p_1080p].mkv").episode) == (0, 1)
+    assert (parse_media_filename("[VCB-Studio] Show [OVA 02][Ma10p_1080p].mkv").season, parse_media_filename("[VCB-Studio] Show [OVA 02][Ma10p_1080p].mkv").episode) == (0, 2)
+    assert (parse_media_filename("[VCB-Studio] Show [OVA][Ma10p_1080p].mkv").season, parse_media_filename("[VCB-Studio] Show [OVA][Ma10p_1080p].mkv").episode) == (0, 1)
+    assert (parse_media_filename("[VCB-Studio] Show 2 [OVA01][Ma10p_1080p].mkv").season, parse_media_filename("[VCB-Studio] Show 2 [OVA01][Ma10p_1080p].mkv").episode) == (0, 1)

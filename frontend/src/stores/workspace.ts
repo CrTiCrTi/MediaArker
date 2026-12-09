@@ -194,11 +194,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   function applyBulkSeason(season: number) {
     seasonOverride.value = null
-    const specialPaths = new Set(
-      parsedVideos.value.filter((pv) => pv.is_special_decimal).map((pv) => pv.path),
-    )
     for (const key of Object.keys(itemOverrides.value)) {
-      if (season > 0 && specialPaths.has(key)) {
+      // Protect Season 0 Specials (e.g. OVA01, 14.5) when bulk-changing regular episodes to Season 1/2/...
+      if (season > 0 && itemOverrides.value[key].season === 0) {
         continue
       }
       itemOverrides.value[key].season = season

@@ -63,6 +63,14 @@ CN_SEASON_MAP = {
 CN_SEASON_RE = re.compile(r"第([一二三四五六七八九十])[季期]")
 SPECIALS_DIR_RE = re.compile(r"(?i)^(?:specials?|sp|ova|oad|season\s*0+)$")
 
+# Explicit special-prefixed episode tokens e.g. [OVA01], [OVA 02], [OAD01], - OVA03, [Special 01]
+SPECIAL_PREFIX_EP_RE = re.compile(
+    r"(?i)(?:^|[\s._\-\[\]()【】])(?:OVA|OAD|Special)\s*[-_.]?\s*(?P<ep>\d{1,3}(?:\.\d+)?)(?:v\d)?(?:$|[\s._\-\[\]()【】])"
+)
+STANDALONE_OVA_TAG_RE = re.compile(
+    r"(?i)(?:\[\s*(?:OVA|OAD)\s*\]|【\s*(?:OVA|OAD)\s*】)"
+)
+
 # Explicit square-bracketed episode token e.g. [01], [03v2], [12.5], [01-02], [11(OVA)], [12END]
 _EP_BRACKET_SUFFIX = (
     r"(?:v\d)?"
@@ -494,6 +502,28 @@ def parse_media_filename(
             episode = _coerce_int(ep_val)
             episode_raw = str(ep_val)
 
+    # Detect explicit OVA/OAD/Special episode markers (e.g. [OVA01], [OVA 02], [OAD01], [OVA])
+    # which must always map to Season 0 (Specials) instead of colliding with Season 1/2 episodes.
+    is_explicit_special = False
+    sp_ep_m = SPECIAL_PREFIX_EP_RE.search(rest_stem)
+    if sp_ep_m:
+        is_explicit_special = True
+        sp_ep_raw = sp_ep_m.group("ep")
+        if "." in sp_ep_raw:
+            is_special_decimal = True
+            episode = int(float(sp_ep_raw))
+        else:
+            episode = int(sp_ep_raw)
+        episode_raw = sp_ep_raw
+        episode_end = None
+        season = 0
+    elif STANDALONE_OVA_TAG_RE.search(rest_stem):
+        is_explicit_special = True
+        season = 0
+        if episode is None:
+            episode = 1
+            episode_raw = "01"
+
     # Enhanced regex fallback for episode / season when primary parser misses
     fb_season, fb_ep, fb_ep_end, fb_ep_raw, fb_decimal = _parse_episode_fallback(rest_stem)
     if season is None and fb_season is not None:
@@ -526,6 +556,9 @@ def parse_media_filename(
             season = _infer_season_from_folder(parent_dir_name, is_subfolder=True)
         if season is None and root_dir_name:
             season = _infer_season_from_folder(root_dir_name, is_subfolder=False)
+
+    if is_explicit_special:
+        season = 0
 
     # Preserve bracketed title like 【我推的孩子】 when anitopy strips or misses it
     title_source = rest_stem if subgroup else cleaned_stem
