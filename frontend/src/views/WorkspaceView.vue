@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ExternalLink,
   FolderOpen,
   Layers,
   Play,
@@ -14,7 +15,7 @@ import {
   Upload,
   XCircle,
 } from 'lucide-vue-next'
-import { api, formatBytes } from '../api/client'
+import { api, formatBytes, metadataSourceUrl } from '../api/client'
 import DirBrowserModal from '../components/DirBrowserModal.vue'
 import MetadataSearchModal from '../components/MetadataSearchModal.vue'
 import { useJobsStore } from '../stores/jobs'
@@ -360,7 +361,24 @@ function actionLabel(act: string): string {
           />
           <div class="space-y-2">
             <div class="flex flex-wrap items-center gap-2">
+              <a
+                v-if="metadataSourceUrl(ws.metadata.source, ws.metadata.source_id, ws.metadata.media_type)"
+                :href="metadataSourceUrl(ws.metadata.source, ws.metadata.source_id, ws.metadata.media_type)!"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="在新标签页打开对应详情页"
+                class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold uppercase transition hover:underline"
+                :class="
+                  ws.metadata.source === 'tmdb'
+                    ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200 dark:bg-indigo-950 dark:text-indigo-300 dark:hover:bg-indigo-900'
+                    : 'bg-pink-100 text-pink-700 hover:bg-pink-200 dark:bg-pink-950 dark:text-pink-300 dark:hover:bg-pink-900'
+                "
+              >
+                {{ ws.metadata.source }} #{{ ws.metadata.source_id }}
+                <ExternalLink class="h-3 w-3" />
+              </a>
               <span
+                v-else
                 class="rounded px-2 py-0.5 text-[11px] font-semibold uppercase"
                 :class="
                   ws.metadata.source === 'tmdb'

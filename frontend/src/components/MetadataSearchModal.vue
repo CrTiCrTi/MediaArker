@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { onClickOutside } from '@vueuse/core'
-import { ChevronDown, Hash, Search, X } from 'lucide-vue-next'
-import { api, type MediaMetadata, type SearchCandidate } from '../api/client'
+import { ChevronDown, ExternalLink, Hash, Search, X } from 'lucide-vue-next'
+import { api, metadataSourceUrl, type MediaMetadata, type SearchCandidate } from '../api/client'
 import { useSettingsStore } from '../stores/settings'
 
 const settingsStore = useSettingsStore()
@@ -290,7 +290,21 @@ async function lockById() {
                 >
                   {{ item.year }}
                 </span>
+                <a
+                  v-if="metadataSourceUrl(item.source, item.source_id, item.media_type)"
+                  :href="metadataSourceUrl(item.source, item.source_id, item.media_type)!"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="在新标签页打开详情页"
+                  class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase transition hover:underline"
+                  :class="item.source === 'tmdb' ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200 dark:bg-indigo-950 dark:text-indigo-300 dark:hover:bg-indigo-900' : 'bg-pink-100 text-pink-700 hover:bg-pink-200 dark:bg-pink-950 dark:text-pink-300 dark:hover:bg-pink-900'"
+                  @click.stop
+                >
+                  {{ item.source }} #{{ item.source_id }}
+                  <ExternalLink class="h-2.5 w-2.5" />
+                </a>
                 <span
+                  v-else
                   class="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
                   :class="item.source === 'tmdb' ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300' : 'bg-pink-100 text-pink-700 dark:bg-pink-950 dark:text-pink-300'"
                 >

@@ -467,3 +467,20 @@ export function formatBytes(bytes: number | null | undefined): string {
   }
   return `${val.toFixed(val >= 100 ? 0 : 1)} ${units[idx]}`
 }
+
+export function metadataSourceUrl(
+  source: 'tmdb' | 'bangumi',
+  sourceId: string | null | undefined,
+  mediaType: 'tv' | 'movie' = 'tv',
+): string | null {
+  const id = (sourceId || '').trim()
+  if (!id || id === 'manual') return null
+  if (source === 'tmdb') {
+    const seg = mediaType === 'movie' ? 'movie' : 'tv'
+    return `https://www.themoviedb.org/${seg}/${encodeURIComponent(id)}`
+  }
+  if (source === 'bangumi') {
+    return `https://bgm.tv/subject/${encodeURIComponent(id)}`
+  }
+  return null
+}
