@@ -560,3 +560,57 @@ async def test_sequential_season1_then_season2_merge_extras_no_collision(tmp_pat
     assert (show_root / "Extras" / "Season 2" / "SPs" / "NCOP.mkv").read_bytes() == b"s2-ncop"
     assert (show_root / "Extras" / "Season 2" / "Menu.mkv").read_bytes() == b"s2-menu"
     assert (show_root / "Extras" / "Season 2" / "README.txt").read_bytes() == b"s2-readme"
+
+
+@pytest.mark.asyncio
+async def test_same_stem_audio_sidecar_mka_renames_with_video_and_undo(tmp_path: Path):
+    """Same-stem .mka external audio tracks must be paired & renamed with their video instead of treated as loose attachments."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    workspace = tmp_path / "movies"
+    raw_dir = workspace / "素晴电影红魔村 [VCB-Studio] KonoSuba Movie [Ma10p_1080p]"
+    raw_dir.mkdir(parents=True)
+    stem = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! Movie [Ma10p_1080p][x265_flac]"
+    (raw_dir / f"{stem}.mkv").write_bytes(b"movie-video")
+    (raw_dir / f"{stem}.mka").write_bytes(b"movie-mka-audio")
+    (raw_dir / f"{stem}.commentary.mka").write_bytes(b"movie-commentary-audio")
+    (raw_dir / "README.txt").write_bytes(b"readme")
+
+    before = _snapshot_tree(workspace)
+
+    scan = scan_directory(raw_dir)
+    assert len(scan.audio_sidecars) == 2
+    assert [a.name for a in scan.attachments] == ["README.txt"]
+
+    parsed = [parse_media_filename(v.path, root_dir=raw_dir, sibling_video_count=1) for v in scan.main_videos]
+    meta = MediaMetadata(
+        source="tmdb",
+        source_id="532067",
+        media_type="movie",
+        title="为美好的世界献上祝福！红传说",
+        year=2019,
+    )
+    cfg = AppConfig()
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        rename_root_folder=True,
+    )
+    assert plan.can_execute is True
+
+    res = await execute_rename_plan(plan, db)
+    assert res.status == "completed"
+
+    renamed_root = workspace / "为美好的世界献上祝福！红传说 (2019)"
+    assert (renamed_root / "为美好的世界献上祝福！红传说 (2019).mkv").read_bytes() == b"movie-video"
+    assert (renamed_root / "为美好的世界献上祝福！红传说 (2019).mka").read_bytes() == b"movie-mka-audio"
+    assert (renamed_root / "为美好的世界献上祝福！红传说 (2019).commentary.mka").read_bytes() == b"movie-commentary-audio"
+    assert (renamed_root / "README.txt").read_bytes() == b"readme"
+
+    undo_res = await execute_undo(res.batch_id, db)
+    assert undo_res.status == "undone"
+    assert not renamed_root.exists()
+    assert _snapshot_tree(workspace) == before

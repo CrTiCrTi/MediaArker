@@ -52,6 +52,9 @@ const extraVideos = computed(
 const attachments = computed(
   () => ws.scanResult?.entries.filter((e) => e.category === 'OTHER_ATTACHMENT') ?? [],
 )
+const audioSidecars = computed(
+  () => ws.scanResult?.entries.filter((e) => e.category === 'AUDIO_SIDECAR') ?? [],
+)
 const planErrors = computed(
   () => ws.plan?.issues.filter((i) => i.level === 'error') ?? [],
 )
@@ -410,7 +413,7 @@ function actionLabel(act: string): string {
               />
             </div>
             <p class="text-xs text-slate-500">
-              原名：{{ ws.metadata.original_title || '-' }} · 共识别 {{ ws.parsedVideos.length }} 个正片，{{ ws.subtitleBindings.length }} 条字幕
+              原名：{{ ws.metadata.original_title || '-' }} · 共识别 {{ ws.parsedVideos.length }} 个正片，{{ ws.subtitleBindings.length }} 条字幕<template v-if="audioSidecars.length">，{{ audioSidecars.length }} 条外挂音轨（随正片同步改名）</template>
             </p>
           </div>
         </div>

@@ -18,6 +18,10 @@ SUBTITLE_EXTENSIONS: frozenset[str] = frozenset(
     {".ass", ".ssa", ".srt", ".sup", ".vtt", ".sub", ".idx"}
 )
 
+AUDIO_SIDECAR_EXTENSIONS: frozenset[str] = frozenset(
+    {".mka", ".flac", ".ac3", ".eac3", ".dts", ".aac", ".opus", ".thd", ".wav", ".mp3"}
+)
+
 EXTRA_VIDEO_REGEX = re.compile(
     r"(?i)(?:^|[\s._\-\[\]()【】])"
     r"(NCOP\d*[a-z]?|NCED\d*[a-z]?|PV\d*|CM\d*|Menu\d*|Trailer\d*|"
@@ -29,6 +33,7 @@ EntryCategory = Literal[
     "MAIN_VIDEO",
     "EXTRA_VIDEO",
     "SUBTITLE",
+    "AUDIO_SIDECAR",
     "PROTECTED_DIR",
     "OTHER_ATTACHMENT",
 ]
@@ -59,6 +64,10 @@ class ScanResult(BaseModel):
     @property
     def subtitles(self) -> list[ScannedEntry]:
         return [e for e in self.entries if e.category == "SUBTITLE"]
+
+    @property
+    def audio_sidecars(self) -> list[ScannedEntry]:
+        return [e for e in self.entries if e.category == "AUDIO_SIDECAR"]
 
     @property
     def protected_dirs(self) -> list[ScannedEntry]:
@@ -165,4 +174,24 @@ def scan_directory(
                 )
 
     _walk(root, "")
+
+    # Reclassify same-directory, same-stem external audio files (e.g. .mka commentary/FLAC)
+    # as AUDIO_SIDECAR so they automatically follow & rename with their paired MAIN_VIDEO
+    # instead of cluttering OTHER_ATTACHMENT.
+    video_stems_by_parent: dict[str, list[str]] = {}
+    for entry in entries:
+        if entry.category == "MAIN_VIDEO":
+            video_stems_by_parent.setdefault(entry.parent_rel.lower(), []).append(
+                Path(entry.name).stem.lower()
+            )
+    for entry in entries:
+        if entry.category == "OTHER_ATTACHMENT" and entry.ext in AUDIO_SIDECAR_EXTENSIONS:
+            parent_stems = video_stems_by_parent.get(entry.parent_rel.lower())
+            if not parent_stems:
+                continue
+            name_low = entry.name.lower()
+            stem_low = Path(entry.name).stem.lower()
+            if any(stem_low == vs or name_low.startswith(vs + ".") for vs in parent_stems):
+                entry.category = "AUDIO_SIDECAR"
+
     return ScanResult(root_dir=to_display_path(root), entries=entries)

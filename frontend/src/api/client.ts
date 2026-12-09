@@ -102,7 +102,7 @@ export interface ScannedEntry {
   path: string
   rel_path: string
   name: string
-  category: 'MAIN_VIDEO' | 'EXTRA_VIDEO' | 'SUBTITLE' | 'PROTECTED_DIR' | 'OTHER_ATTACHMENT'
+  category: 'MAIN_VIDEO' | 'EXTRA_VIDEO' | 'SUBTITLE' | 'AUDIO_SIDECAR' | 'PROTECTED_DIR' | 'OTHER_ATTACHMENT'
   size: number
   parent_rel: string
   ext: string

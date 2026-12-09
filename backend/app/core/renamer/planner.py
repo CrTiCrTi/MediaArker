@@ -27,7 +27,7 @@ from app.core.path_utils import (
 )
 from app.core.renamer.sanitizer import build_safe_stem, utf8_byte_len
 from app.core.renamer.template import render_template
-from app.core.scanner import ScanResult
+from app.core.scanner import ScannedEntry, ScanResult
 from app.core.subtitle.matcher import (
     SubtitleBinding,
     assign_disambiguated_suffixes,
@@ -303,6 +303,35 @@ def build_rename_plan(
             file_size=0,
         )
 
+    # Index same-stem external audio sidecars (e.g. .mka) by their paired MAIN_VIDEO
+    audio_by_video: dict[str, list[tuple[ScannedEntry, str]]] = {}
+    if scan_result.audio_sidecars:
+        videos_by_parent: dict[str, list[tuple[str, str]]] = {}
+        for v in scan_result.main_videos:
+            videos_by_parent.setdefault(v.parent_rel.lower(), []).append(
+                (normalize_case_key(v.path), Path(v.name).stem)
+            )
+        for aud in scan_result.audio_sidecars:
+            cand_videos = videos_by_parent.get(aud.parent_rel.lower(), [])
+            aud_name_low = aud.name.lower()
+            aud_stem_low = Path(aud.name).stem.lower()
+            # Prefer longest matching video stem to avoid prefix ambiguity
+            matched_vkey: str | None = None
+            matched_suffix = aud.ext
+            best_len = -1
+            for vkey, v_stem in cand_videos:
+                v_stem_low = v_stem.lower()
+                if aud_stem_low == v_stem_low and len(v_stem_low) > best_len:
+                    matched_vkey = vkey
+                    matched_suffix = aud.ext
+                    best_len = len(v_stem_low)
+                elif aud_name_low.startswith(v_stem_low + ".") and len(v_stem_low) > best_len:
+                    matched_vkey = vkey
+                    matched_suffix = aud.name[len(v_stem) :]
+                    best_len = len(v_stem_low)
+            if matched_vkey is not None:
+                audio_by_video.setdefault(matched_vkey, []).append((aud, matched_suffix))
+
     primary_file_action: Literal["rename", "safe_move", "copy", "hardlink"] = mode
 
     for parsed in parsed_videos:
@@ -324,7 +353,12 @@ def build_rename_plan(
 
         video_sub_bindings = subs_by_video.get(key, [])
         assigned_subs = assign_disambiguated_suffixes(video_sub_bindings, config.subtitle)
-        all_suffixes = [ext] + [suffix for _, suffix, _ in assigned_subs]
+        paired_audios = audio_by_video.get(key, [])
+        all_suffixes = (
+            [ext]
+            + [suffix for _, suffix, _ in assigned_subs]
+            + [a_suffix for _, a_suffix in paired_audios]
+        )
         max_suffix_bytes = max(utf8_byte_len(s) for s in all_suffixes)
 
         if media_type == "tv":
@@ -531,6 +565,23 @@ def build_rename_plan(
                     original_encoding=sub_binding.encoding,
                     is_external_subtitle=sub_binding.is_external,
                     warnings=sub_warnings,
+                )
+            )
+
+        # Same-stem external audio sidecars (e.g. .mka) renamed in lockstep with video
+        for aud_entry, aud_suffix in paired_audios:
+            dst_aud = dest_dir / f"{safe_stem}{aud_suffix}"
+            dst_aud_str = to_display_path(dst_aud)
+            operations.append(
+                PlanOperation(
+                    item_type="attachment",
+                    action="keep" if dst_aud_str == aud_entry.path else primary_file_action,
+                    src_path=aud_entry.path,
+                    dst_path=dst_aud_str,
+                    src_rel=aud_entry.rel_path,
+                    dst_rel=_safe_rel(dst_aud, target_root),
+                    file_size=aud_entry.size,
+                    truncated=truncated,
                 )
             )
 
