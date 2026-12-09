@@ -561,8 +561,12 @@ def parse_media_filename(
     )
     media_type: Literal["tv", "movie"] = "tv" if has_tv_signals else "movie"
 
-    if media_type == "tv" and season is None:
-        season = 1
+    if media_type == "tv":
+        if is_special_decimal:
+            # Decimal episodes (e.g. 12.5, 14.5(OVA)) are always Specials (Season 0) in Jellyfin/TMDB
+            season = 0
+        elif season is None:
+            season = 1
 
     return ParsedMediaItem(
         path=str(path_obj),

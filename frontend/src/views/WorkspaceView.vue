@@ -660,7 +660,7 @@ function actionLabel(act: string): string {
                   v-if="pv.is_special_decimal"
                   class="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800 dark:bg-amber-950 dark:text-amber-300"
                 >
-                  小数集 {{ pv.episode_raw }}
+                  小数集 {{ pv.episode_raw }} · 已归 Specials (S00)
                 </span>
               </td>
               <td class="px-3 py-2">
@@ -686,7 +686,10 @@ function actionLabel(act: string): string {
                     min="0"
                     class="w-16 rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono dark:border-slate-700 dark:bg-slate-800"
                   />
-                  <span v-if="ws.episodeOffset !== 0 && ws.itemOverrides[pv.path].episode !== null" class="text-indigo-500 font-mono">
+                  <span
+                    v-if="ws.episodeOffset !== 0 && ws.itemOverrides[pv.path].season !== 0 && ws.itemOverrides[pv.path].episode !== null"
+                    class="text-indigo-500 font-mono"
+                  >
                     → {{ (ws.itemOverrides[pv.path].episode ?? 0) + ws.episodeOffset }}
                   </span>
                 </div>

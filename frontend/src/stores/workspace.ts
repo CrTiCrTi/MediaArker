@@ -157,11 +157,15 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     previewing.value = true
     error.value = null
     try {
-      const overridesList = Object.values(itemOverrides.value).map((o) => ({
-        ...o,
-        season: seasonOverride.value !== null ? seasonOverride.value : o.season,
-        episode: o.episode !== null ? o.episode + episodeOffset.value : null,
-      }))
+      const overridesList = Object.values(itemOverrides.value).map((o) => {
+        const effSeason = seasonOverride.value !== null ? seasonOverride.value : o.season
+        const applyOffset = effSeason !== 0
+        return {
+          ...o,
+          season: effSeason,
+          episode: o.episode !== null ? o.episode + (applyOffset ? episodeOffset.value : 0) : null,
+        }
+      })
       plan.value = await api.previewWorkspace({
         root_dir: sourceDir.value.trim(),
         metadata: metadata.value,
@@ -189,8 +193,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   function applyBulkSeason(season: number) {
-    seasonOverride.value = season
+    seasonOverride.value = null
+    const specialPaths = new Set(
+      parsedVideos.value.filter((pv) => pv.is_special_decimal).map((pv) => pv.path),
+    )
     for (const key of Object.keys(itemOverrides.value)) {
+      if (season > 0 && specialPaths.has(key)) {
+        continue
+      }
       itemOverrides.value[key].season = season
     }
   }

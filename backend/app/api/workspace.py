@@ -56,6 +56,31 @@ async def scan_workspace(payload: ScanRequest, request: Request) -> ScanResponse
         )
         for v in main_videos
     ]
+
+    # Auto-number decimal special episodes (e.g. [14.5(OVA)], [12.5]) sequentially under Season 0
+    # (S00E01, S00E02, ...) so they never collide with integer episodes like S01E14.
+    decimal_specials = [p for p in parsed if p.is_special_decimal]
+    if decimal_specials:
+        used_s0_eps = {
+            p.episode
+            for p in parsed
+            if not p.is_special_decimal and p.season == 0 and p.episode is not None
+        }
+        decimal_specials.sort(
+            key=lambda p: (
+                float(p.episode_raw) if p.episode_raw else 0.0,
+                p.rel_path.lower(),
+            )
+        )
+        next_s0_ep = 1
+        for sp in decimal_specials:
+            while next_s0_ep in used_s0_eps:
+                next_s0_ep += 1
+            sp.season = 0
+            sp.episode = next_s0_ep
+            used_s0_eps.add(next_s0_ep)
+            next_s0_ep += 1
+
     sub_bindings = match_same_dir_subtitles(
         main_videos,
         parsed,

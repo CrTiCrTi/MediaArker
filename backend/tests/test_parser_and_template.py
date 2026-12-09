@@ -236,3 +236,71 @@ def test_multi_season_sequel_digit_and_bracketed_episode_parsing(tmp_path: Path)
 
     p_oshi_br = parse_media_filename("【我推的孩子】 [01][1080p].mkv")
     assert p_oshi_br.subgroup == "" and p_oshi_br.title == "【我推的孩子】" and p_oshi_br.episode == 1
+
+
+def test_decimal_ova_special_episode_auto_routed_to_season_0_no_collision(tmp_path: Path):
+    """[14] and [14.5(OVA)] must never collide: [14] -> S01E14, [14.5(OVA)] -> Specials S00E01."""
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+
+    show_dir = tmp_path / "Honzuki"
+    show_dir.mkdir()
+    v14 = show_dir / "[Airota&Nekomoe kissaten&VCB-Studio] Honzuki no Gekokujou [14][Ma10p_1080p][x265_flac_dts].mkv"
+    v145 = show_dir / "[Airota&Nekomoe kissaten&VCB-Studio] Honzuki no Gekokujou [14.5(OVA)][Ma10p_1080p][x265_flac].mkv"
+    v14.write_bytes(b"ep14")
+    v145.write_bytes(b"ep14.5")
+    (show_dir / f"{v14.stem}.SC.ass").write_text("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,简体\n", encoding="utf-8")
+    (show_dir / f"{v145.stem}.SC.ass").write_text("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,简体\n", encoding="utf-8")
+
+    app = create_app(config_dir=tmp_path / "cfg")
+    with TestClient(app) as client:
+        scan_resp = client.post(
+            "/api/v1/workspace/scan",
+            json={"root_dir": str(show_dir), "auto_match_metadata": False},
+        )
+        assert scan_resp.status_code == 200
+        scan_data = scan_resp.json()
+        by_name = {pv["filename"]: pv for pv in scan_data["parsed_videos"]}
+        assert by_name[v14.name]["season"] == 1 and by_name[v14.name]["episode"] == 14
+        assert by_name[v145.name]["is_special_decimal"] is True
+        assert by_name[v145.name]["episode_raw"] == "14.5"
+        assert by_name[v145.name]["season"] == 0 and by_name[v145.name]["episode"] == 1
+
+        overrides = [
+            {
+                "src_path": pv["path"],
+                "season": pv["season"],
+                "episode": pv["episode"],
+                "subgroup": pv["subgroup"],
+                "episode_title": None,
+                "ignore": False,
+            }
+            for pv in scan_data["parsed_videos"]
+        ]
+        prev_resp = client.post(
+            "/api/v1/workspace/preview",
+            json={
+                "root_dir": str(show_dir),
+                "metadata": {
+                    "source": "tmdb",
+                    "source_id": "93617",
+                    "media_type": "tv",
+                    "title": "爱书的下克上",
+                    "original_title": "本好きの下剋上",
+                    "year": 2019,
+                    "seasons": [0, 1],
+                    "episodes": {},
+                },
+                "mode": "rename",
+                "rename_root_folder": True,
+                "item_overrides": overrides,
+                "subtitle_bindings": scan_data["subtitle_bindings"],
+            },
+        )
+        assert prev_resp.status_code == 200
+        plan = prev_resp.json()
+        assert plan["can_execute"] is True
+        dst_rels = {op["dst_rel"] for op in plan["operations"]}
+        assert "Season 1/[Airota&Nekomoe kissaten&VCB-Studio] 爱书的下克上 S01E14.mkv" in dst_rels
+        assert "Specials/[Airota&Nekomoe kissaten&VCB-Studio] 爱书的下克上 S00E01.mkv" in dst_rels
+        assert any(r.startswith("Specials/") and "S00E01" in r and r.endswith(".ass") for r in dst_rels)
