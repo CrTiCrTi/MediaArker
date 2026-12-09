@@ -10,6 +10,7 @@ from app.core.metadata.base import (
     EpisodeInfo,
     MediaMetadata,
     SearchCandidate,
+    SeasonInfo,
     build_async_http_client,
     extract_year,
 )
@@ -204,16 +205,49 @@ class TmdbClient:
         )
 
         if media_type == "tv":
-            available_seasons = [
-                int(s["season_number"])
-                for s in (data.get("seasons") or [])
-                if "season_number" in s
-            ]
-            meta.seasons = sorted(set(available_seasons))
+            raw_seasons = data.get("seasons") or []
+            season_info_map: dict[int, SeasonInfo] = {}
+            for s in raw_seasons:
+                if "season_number" not in s:
+                    continue
+                s_num = int(s["season_number"])
+                season_info_map[s_num] = SeasonInfo(
+                    season=s_num,
+                    name=(s.get("name") or "").strip(),
+                    alt_names=[],
+                    episode_count=int(s.get("episode_count") or 0),
+                    air_date=s.get("air_date") or None,
+                )
+
+            meta.seasons = sorted(season_info_map.keys())
+            regular_seasons = [s for s in meta.seasons if s > 0]
+
+            # For multi-season shows, also fetch en-US season names (e.g. "Motto To LOVE-Ru",
+            # "To LOVE-Ru Darkness", "Non Non Biyori Repeat") to enable subtitle-named season matching.
+            if len(regular_seasons) > 1 and not primary_lang.lower().startswith("en"):
+                try:
+                    en_data = await self._get(
+                        f"/tv/{source_id}",
+                        params={"language": "en-US"},
+                    )
+                    for es in en_data.get("seasons") or []:
+                        if "season_number" not in es:
+                            continue
+                        s_num = int(es["season_number"])
+                        en_name = (es.get("name") or "").strip()
+                        if s_num in season_info_map and en_name:
+                            info = season_info_map[s_num]
+                            if en_name != info.name and en_name not in info.alt_names:
+                                info.alt_names.append(en_name)
+                except Exception:
+                    pass
+
+            meta.season_infos = [season_info_map[k] for k in meta.seasons]
+
             if seasons is not None:
                 target_seasons = [s for s in seasons if s in meta.seasons]
             else:
-                regular = [s for s in meta.seasons if s > 0][:5]
+                regular = regular_seasons[:5]
                 target_seasons = ([0] if 0 in meta.seasons else []) + regular
             for season_num in target_seasons:
                 await self._populate_season_episodes(meta, source_id, season_num)

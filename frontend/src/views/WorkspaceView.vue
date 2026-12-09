@@ -71,6 +71,10 @@ const tmdbSpecialsList = computed<EpisodeInfo[]>(() => {
     .sort((a, b) => a.episode - b.episode)
 })
 
+const tmdbRegularSeasons = computed(() =>
+  (ws.metadata?.season_infos ?? []).filter((s) => s.season > 0),
+)
+
 const hasAnyOvaOrSpecial = computed(() =>
   ws.parsedVideos.some(
     (pv) =>
@@ -589,6 +593,21 @@ function actionLabel(act: string): string {
           </div>
           <div class="flex items-center gap-1.5">
             <span class="text-slate-500">批量改季号:</span>
+            <select
+              v-if="ws.metadata.media_type === 'tv' && tmdbRegularSeasons.length > 1"
+              class="max-w-56 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+              :value="''"
+              @change="(e) => { const v = Number((e.target as HTMLSelectElement).value); if (!Number.isNaN(v) && v > 0) { bulkSeasonInput = v; ws.applyBulkSeason(v) }; (e.target as HTMLSelectElement).value = '' }"
+            >
+              <option value="" disabled>按 TMDB 季速选...</option>
+              <option
+                v-for="si in tmdbRegularSeasons"
+                :key="si.season"
+                :value="si.season"
+              >
+                第 {{ si.season }} 季<template v-if="si.name && !/^第\s*\d+\s*季$|^Season\s*\d+$/i.test(si.name)"> · {{ si.name }}</template><template v-if="si.episode_count"> ({{ si.episode_count }}集)</template>
+              </option>
+            </select>
             <input
               v-model.number="bulkSeasonInput"
               type="number"

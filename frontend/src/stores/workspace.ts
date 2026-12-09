@@ -213,26 +213,21 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
-  async function runSmartOvaAlign() {
+  async function runSmartOvaAlign(autoDetectSeason = true) {
     const meta = metadata.value
     if (!meta || meta.media_type !== 'tv' || !sourceDir.value.trim() || parsedVideos.value.length === 0) {
       return
     }
     aligningOva.value = true
     try {
-      const res = await api.alignOva({
-        root_dir: sourceDir.value.trim(),
-        metadata: meta,
-        mode: mode.value,
-        target_base_dir: mode.value === 'rename' ? null : targetBaseDir.value.trim() || null,
-        profile_name: profileName.value,
-        rename_root_folder: renameRootFolder.value,
-        items: parsedVideos.value.map((pv) => {
+      const buildItems = () =>
+        parsedVideos.value.map((pv) => {
           const ov = itemOverrides.value[pv.path]
           return {
             src_path: pv.path,
             filename: pv.filename,
             rel_path: pv.rel_path,
+            title: pv.title,
             season: ov ? ov.season : pv.season,
             episode: ov ? ov.episode : pv.episode,
             has_ova_tag: Boolean(pv.has_ova_tag),
@@ -240,14 +235,54 @@ export const useWorkspaceStore = defineStore('workspace', () => {
             episode_raw: pv.episode_raw,
             ignore: ov ? ov.ignore : false,
           }
-        }),
+        })
+
+      let res = await api.alignOva({
+        root_dir: sourceDir.value.trim(),
+        metadata: meta,
+        mode: mode.value,
+        target_base_dir: mode.value === 'rename' ? null : targetBaseDir.value.trim() || null,
+        profile_name: profileName.value,
+        rename_root_folder: renameRootFolder.value,
+        auto_detect_season: autoDetectSeason,
+        items: buildItems(),
       })
-      occupiedSpecialEpisodes.value = res.occupied_special_episodes
+
       const notes: Record<string, string> = {}
+      const detectedSeasons = res.detected_seasons ?? []
+      if (res.season_suggestions?.length) {
+        for (const ss of res.season_suggestions) {
+          if (itemOverrides.value[ss.src_path]) {
+            itemOverrides.value[ss.src_path].season = ss.season
+          }
+          notes[ss.src_path] = ss.reason
+        }
+        // Load TMDB episodes for newly detected seasons (e.g. Motto -> Season 2, Darkness -> Season 3)
+        for (const ds of detectedSeasons) {
+          await ensureSeasonMetadataLoaded(ds)
+        }
+        // Re-run OVA alignment with the newly loaded season air dates
+        if (metadata.value) {
+          res = await api.alignOva({
+            root_dir: sourceDir.value.trim(),
+            metadata: metadata.value,
+            mode: mode.value,
+            target_base_dir: mode.value === 'rename' ? null : targetBaseDir.value.trim() || null,
+            profile_name: profileName.value,
+            rename_root_folder: renameRootFolder.value,
+            auto_detect_season: false,
+            items: buildItems(),
+          })
+        }
+      }
+
+      occupiedSpecialEpisodes.value = res.occupied_special_episodes
       for (const s of res.suggestions) {
         if (itemOverrides.value[s.src_path]) {
           itemOverrides.value[s.src_path].season = s.season
-          itemOverrides.value[s.src_path].episode = s.episode
+          if (s.episode !== null) {
+            itemOverrides.value[s.src_path].episode = s.episode
+          }
         }
         notes[s.src_path] = s.reason
       }
@@ -312,7 +347,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       itemOverrides.value[key].season = season
     }
     await ensureSeasonMetadataLoaded(season)
-    await runSmartOvaAlign()
+    await runSmartOvaAlign(false)
   }
 
   function keepSimplifiedOnly() {

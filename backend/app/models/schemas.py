@@ -86,6 +86,7 @@ class OvaAlignRequest(BaseModel):
     target_base_dir: str | None = None
     profile_name: str | None = None
     rename_root_folder: bool = True
+    auto_detect_season: bool = True
     items: list[OvaAlignItemInput] = Field(default_factory=list)
 
 

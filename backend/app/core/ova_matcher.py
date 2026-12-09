@@ -14,12 +14,21 @@ from app.core.scanner import VIDEO_EXTENSIONS
 
 S00_EP_RE = re.compile(r"(?i)\bS00E(\d{1,4})\b")
 SPECIALS_FOLDER_CANDIDATES = frozenset({"specials", "season 0", "season 00"})
+GENERIC_SEASON_NAME_RE = re.compile(
+    r"(?i)^(?:season\s*\d+|series\s*\d+|第\s*\d+\s*[季期]|第[一二三四五六七八九十]+[季期]|specials?|特别篇|特典)$"
+)
+STOP_TOKENS = frozenset(
+    {"the", "of", "to", "no", "ni", "wa", "ga", "wo", "a", "an", "in", "season", "part", "tv", "animation"}
+)
+ASCII_WORD_RE = re.compile(r"[a-z0-9]+")
+CJK_ONLY_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+")
 
 
 class OvaAlignItemInput(BaseModel):
     src_path: str
     filename: str
     rel_path: str = ""
+    title: str = ""
     season: int | None = None
     episode: int | None = None
     has_ova_tag: bool = False
@@ -31,7 +40,7 @@ class OvaAlignItemInput(BaseModel):
 class OvaAlignSuggestion(BaseModel):
     src_path: str
     season: int
-    episode: int
+    episode: int | None = None
     reason: str
     matched_title: str | None = None
     matched_air_date: str | None = None
@@ -39,6 +48,8 @@ class OvaAlignSuggestion(BaseModel):
 
 class OvaAlignResult(BaseModel):
     suggestions: list[OvaAlignSuggestion] = Field(default_factory=list)
+    season_suggestions: list[OvaAlignSuggestion] = Field(default_factory=list)
+    detected_seasons: list[int] = Field(default_factory=list)
     occupied_special_episodes: list[int] = Field(default_factory=list)
 
 
@@ -96,20 +107,160 @@ def _format_ep_ranges(nums: list[int]) -> str:
     return "、".join(ranges)
 
 
+def _detect_season_from_tmdb_names(
+    items: list[OvaAlignItemInput],
+    metadata: MediaMetadata,
+    *,
+    root_dir_name: str = "",
+) -> dict[str, tuple[int, str]]:
+    """
+    Match regular videos currently defaulted to Season 1 against TMDB multi-season subtitle names
+    (e.g. 'Motto To LOVE-Ru' -> Season 2, 'To LOVE-Ru Darkness' -> Season 3, 'Darkness 2nd' -> Season 4,
+    'Non Non Biyori Repeat' -> Season 2).
+    Returns {src_path: (matched_season, display_season_name)}.
+    """
+    regular_infos = [si for si in metadata.season_infos if si.season > 0]
+    if len(regular_infos) < 2:
+        return {}
+
+    # Collect candidate non-generic names per season (>= 2)
+    season_candidates: list[tuple[int, str, str]] = []  # (season, raw_name, display_label)
+    for si in regular_infos:
+        if si.season < 2:
+            continue
+        display = si.name or (si.alt_names[0] if si.alt_names else f"Season {si.season}")
+        for raw_name in [si.name, *si.alt_names]:
+            cleaned = raw_name.strip()
+            if cleaned and not GENERIC_SEASON_NAME_RE.match(cleaned):
+                season_candidates.append((si.season, cleaned, display))
+
+    if not season_candidates:
+        return {}
+
+    # Identify shared franchise base tokens to avoid false-matching Season 1
+    base_texts = [metadata.title, metadata.original_title]
+    for si in regular_infos:
+        if si.season == 1:
+            base_texts.extend([si.name, *si.alt_names])
+
+    base_ascii_tokens: set[str] = set(STOP_TOKENS)
+    for bt in base_texts:
+        base_ascii_tokens.update(ASCII_WORD_RE.findall(bt.lower()))
+
+    # Tokens appearing across >= 2 distinct seasons (>= 2) are shared franchise words (e.g. 'to', 'love', 'ru')
+    token_season_presence: dict[str, set[int]] = {}
+    for s_num, raw_name, _ in season_candidates:
+        for tok in set(ASCII_WORD_RE.findall(raw_name.lower())):
+            token_season_presence.setdefault(tok, set()).add(s_num)
+
+    # Count distinct seasons having non-generic Latin names
+    latin_seasons = {
+        s_num
+        for s_num, raw_name, _ in season_candidates
+        if ASCII_WORD_RE.search(raw_name.lower())
+    }
+    shared_ascii = set(base_ascii_tokens)
+    if len(latin_seasons) >= 2:
+        for tok, s_set in token_season_presence.items():
+            if len(s_set) == len(latin_seasons) and len(s_set) >= 2:
+                shared_ascii.add(tok)
+
+    # Precompute distinctive matchers per candidate
+    # Each matcher: (season, display_label, ascii_distinctive_tokens, cjk_distinctive_substr)
+    matchers: list[tuple[int, str, list[str], str]] = []
+    base_cjk_parts = [p for bt in base_texts for p in CJK_ONLY_RE.findall(bt) if len(p) >= 2]
+
+    for s_num, raw_name, display in season_candidates:
+        words = ASCII_WORD_RE.findall(raw_name.lower())
+        # Keep distinctive Latin tokens (len >= 2, skip bare single digits like '2' which parser handles)
+        distinct_ascii = [
+            w for w in words
+            if w not in shared_ascii and len(w) >= 2 and not w.isdigit()
+        ]
+        # Extract distinctive CJK substring by stripping franchise base CJK title
+        cjk_rem = raw_name
+        for bp in sorted(base_cjk_parts, key=len, reverse=True):
+            cjk_rem = cjk_rem.replace(bp, "")
+        cjk_chunks = [c for c in CJK_ONLY_RE.findall(cjk_rem) if len(c) >= 2]
+        distinct_cjk = "".join(cjk_chunks)
+
+        if distinct_ascii or distinct_cjk:
+            matchers.append((s_num, display, distinct_ascii, distinct_cjk))
+
+    if not matchers:
+        return {}
+
+    matched: dict[str, tuple[int, str]] = {}
+    for it in items:
+        if it.ignore or it.season != 1 or it.is_special_decimal:
+            continue
+        haystack_raw = f"{it.title} {it.filename} {it.rel_path} {root_dir_name}"
+        haystack_tokens = set(ASCII_WORD_RE.findall(haystack_raw.lower()))
+
+        best: tuple[tuple[int, int], int, str] | None = None
+        for s_num, display, distinct_ascii, distinct_cjk in matchers:
+            score_tokens = 0
+            score_chars = 0
+            ok = False
+            if distinct_ascii and all(tok in haystack_tokens for tok in distinct_ascii):
+                ok = True
+                score_tokens = len(distinct_ascii)
+                score_chars = sum(len(tok) for tok in distinct_ascii)
+            elif distinct_cjk and distinct_cjk in haystack_raw:
+                ok = True
+                score_tokens = 1
+                score_chars = len(distinct_cjk)
+
+            if ok:
+                key = (score_tokens, score_chars)
+                if best is None or key > best[0]:
+                    best = (key, s_num, display)
+
+        if best is not None:
+            matched[it.src_path] = (best[1], best[2])
+
+    return matched
+
+
 def align_ova_episodes(
     items: list[OvaAlignItemInput],
     metadata: MediaMetadata,
     *,
     target_root: Path | None = None,
+    root_dir_name: str = "",
+    auto_detect_season: bool = True,
 ) -> OvaAlignResult:
     """
-    Intelligently detect & align OVA/Special episodes to TMDB Season 0 (Specials):
+    Intelligently detect subtitle-named seasons & align OVA/Special episodes to TMDB Season 0 (Specials):
+      0. Auto-detect subtitle-named seasons (e.g. 'Motto To LOVE-Ru' -> S2, 'Darkness' -> S3) from TMDB season names.
       1. Auto-reclassify tagged OVAs (e.g. [11(OVA)]) whose episode exceeds TMDB's season episode count.
       2. Avoid S00E## numbers already occupied in target_root/Specials (multi-season merge safe).
       3. Match incoming OVA blocks to TMDB Season 0 episodes using the associated season's broadcast date window.
     """
     if metadata.media_type != "tv":
         return OvaAlignResult()
+
+    season_suggestions: list[OvaAlignSuggestion] = []
+    detected_seasons: set[int] = set()
+    working_items = [it.model_copy() for it in items]
+
+    if auto_detect_season:
+        season_matches = _detect_season_from_tmdb_names(
+            working_items, metadata, root_dir_name=root_dir_name
+        )
+        for it in working_items:
+            if it.src_path in season_matches:
+                matched_s, display_name = season_matches[it.src_path]
+                it.season = matched_s
+                detected_seasons.add(matched_s)
+                season_suggestions.append(
+                    OvaAlignSuggestion(
+                        src_path=it.src_path,
+                        season=matched_s,
+                        episode=it.episode,
+                        reason=f"按 TMDB 季名自动识别：第 {matched_s} 季 · {display_name}",
+                    )
+                )
 
     tmdb_by_season: dict[int, list[EpisodeInfo]] = {}
     for ep_info in metadata.episodes.values():
@@ -125,7 +276,7 @@ def align_ova_episodes(
     parent_regular_seasons: dict[str, Counter[int]] = {}
     overall_regular_seasons: Counter[int] = Counter()
 
-    for it in items:
+    for it in working_items:
         if it.ignore:
             continue
         is_ova = False
@@ -150,7 +301,11 @@ def align_ova_episodes(
             parent_regular_seasons.setdefault(parent_key, Counter())[it.season] += 1
 
     if not ova_entries:
-        return OvaAlignResult(occupied_special_episodes=sorted(occupied))
+        return OvaAlignResult(
+            season_suggestions=season_suggestions,
+            detected_seasons=sorted(detected_seasons),
+            occupied_special_episodes=sorted(occupied),
+        )
 
     default_ctx_season = (
         overall_regular_seasons.most_common(1)[0][0] if overall_regular_seasons else 1
@@ -271,5 +426,7 @@ def align_ova_episodes(
 
     return OvaAlignResult(
         suggestions=suggestions,
+        season_suggestions=season_suggestions,
+        detected_seasons=sorted(detected_seasons),
         occupied_special_episodes=sorted(occupied),
     )

@@ -159,6 +159,14 @@ export interface EpisodeInfo {
   air_date: string | null
 }
 
+export interface SeasonInfo {
+  season: number
+  name: string
+  alt_names?: string[]
+  episode_count: number
+  air_date: string | null
+}
+
 export interface SearchCandidate {
   source: 'tmdb' | 'bangumi'
   source_id: string
@@ -181,6 +189,7 @@ export interface MediaMetadata {
   overview: string | null
   poster_url: string | null
   seasons: number[]
+  season_infos?: SeasonInfo[]
   episodes: Record<string, EpisodeInfo>
 }
 
@@ -208,6 +217,7 @@ export interface OvaAlignItemInput {
   src_path: string
   filename: string
   rel_path: string
+  title?: string
   season: number | null
   episode: number | null
   has_ova_tag: boolean
@@ -219,7 +229,7 @@ export interface OvaAlignItemInput {
 export interface OvaAlignSuggestion {
   src_path: string
   season: number
-  episode: number
+  episode: number | null
   reason: string
   matched_title: string | null
   matched_air_date: string | null
@@ -227,6 +237,8 @@ export interface OvaAlignSuggestion {
 
 export interface OvaAlignResult {
   suggestions: OvaAlignSuggestion[]
+  season_suggestions?: OvaAlignSuggestion[]
+  detected_seasons?: number[]
   occupied_special_episodes: number[]
 }
 
@@ -443,6 +455,7 @@ export const api = {
     target_base_dir?: string | null
     profile_name?: string | null
     rename_root_folder?: boolean
+    auto_detect_season?: boolean
     items: OvaAlignItemInput[]
   }) =>
     request<OvaAlignResult>('/api/v1/workspace/align-ova', {

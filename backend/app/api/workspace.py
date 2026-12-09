@@ -379,6 +379,8 @@ async def align_workspace_ova(payload: OvaAlignRequest, request: Request) -> Ova
         payload.items,
         payload.metadata,
         target_root=target_root,
+        root_dir_name=resolved.name,
+        auto_detect_season=payload.auto_detect_season,
     )
 
 

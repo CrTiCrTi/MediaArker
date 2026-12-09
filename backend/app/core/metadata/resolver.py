@@ -215,7 +215,9 @@ class MetadataResolver:
         if not force_refresh:
             cached = await self._cache_get(cache_key)
             if cached is not None:
-                return MediaMetadata.model_validate_json(cached)
+                cached_meta = MediaMetadata.model_validate_json(cached)
+                if not (source == "tmdb" and media_type == "tv" and cached_meta.seasons and not cached_meta.season_infos):
+                    return cached_meta
 
         if source == "tmdb":
             meta = await self.tmdb.get_detail(source_id, media_type, seasons=seasons)

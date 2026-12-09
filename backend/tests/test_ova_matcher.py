@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.core.metadata.base import EpisodeInfo, MediaMetadata
+from app.core.metadata.base import EpisodeInfo, MediaMetadata, SeasonInfo
 from app.core.ova_matcher import OvaAlignItemInput, align_ova_episodes
 from app.main import create_app
 
@@ -148,3 +148,63 @@ def test_align_ova_api_endpoint_and_fallback_without_air_dates(tmp_path: Path):
         assert data["occupied_special_episodes"] == [1, 2]
         assert data["suggestions"][0]["season"] == 0
         assert data["suggestions"][0]["episode"] == 3
+
+
+def test_auto_detect_subtitle_named_seasons_from_tmdb_season_infos():
+    """Motto To LOVE-Ru -> S2, Darkness -> S3, Darkness 2nd -> S4, while plain To LOVE-Ru stays S1."""
+    meta = MediaMetadata(
+        source="tmdb",
+        source_id="34742",
+        media_type="tv",
+        title="出包王女",
+        original_title="To LOVEる -とらぶる-",
+        year=2008,
+        seasons=[0, 1, 2, 3, 4],
+        season_infos=[
+            SeasonInfo(season=0, name="特别篇", alt_names=["Specials"], episode_count=19),
+            SeasonInfo(season=1, name="第 1 季", alt_names=["Season 1"], episode_count=26),
+            SeasonInfo(season=2, name="更多出包王女", alt_names=["Motto To LOVE-Ru"], episode_count=12),
+            SeasonInfo(season=3, name="出包王女 Darkness", alt_names=["To LOVE-Ru Darkness"], episode_count=12),
+            SeasonInfo(season=4, name="出包王女 Darkness 2nd", alt_names=["To LOVE-Ru Darkness 2nd"], episode_count=14),
+        ],
+    )
+
+    # Season 1 must NOT be misclassified as S2/S3/S4
+    r1 = align_ova_episodes(
+        [OvaAlignItemInput(src_path="/s1/01.mkv", filename="[VCB-Studio] To LOVE-Ru [01].mkv", title="To LOVE-Ru", season=1, episode=1)],
+        meta,
+        root_dir_name="[VCB-Studio] To LOVE-Ru [Ma10p_1080p]",
+    )
+    assert r1.season_suggestions == []
+
+    # Motto To LOVE-Ru -> Season 2
+    r2 = align_ova_episodes(
+        [OvaAlignItemInput(src_path="/s2/01.mkv", filename="[VCB-Studio] Motto To LOVE-Ru [01].mkv", title="Motto To LOVE-Ru", season=1, episode=1)],
+        meta,
+        root_dir_name="[VCB-Studio] Motto To LOVE-Ru [Ma10p_1080p]",
+    )
+    assert len(r2.season_suggestions) == 1
+    assert r2.season_suggestions[0].season == 2
+    assert r2.detected_seasons == [2]
+
+    # To LOVE-Ru Darkness -> Season 3
+    r3 = align_ova_episodes(
+        [OvaAlignItemInput(src_path="/s3/01.mkv", filename="[VCB-Studio] To LOVE-Ru Darkness [01].mkv", title="To LOVE-Ru Darkness", season=1, episode=1)],
+        meta,
+    )
+    assert r3.season_suggestions[0].season == 3
+
+    # To LOVE-Ru Darkness 2nd -> Season 4 (beats Season 3 due to more matched distinctive tokens)
+    r4 = align_ova_episodes(
+        [OvaAlignItemInput(src_path="/s4/01.mkv", filename="[VCB-Studio] To LOVE-Ru Darkness 2nd [01].mkv", title="To LOVE-Ru Darkness 2nd", season=1, episode=1)],
+        meta,
+    )
+    assert r4.season_suggestions[0].season == 4
+
+    # Chinese folder name 更多出包王女 -> Season 2
+    r2_cn = align_ova_episodes(
+        [OvaAlignItemInput(src_path="/cn/01.mkv", filename="01.mkv", title="", season=1, episode=1)],
+        meta,
+        root_dir_name="更多出包王女",
+    )
+    assert r2_cn.season_suggestions[0].season == 2

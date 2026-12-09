@@ -13,6 +13,14 @@ class EpisodeInfo(BaseModel):
     air_date: str | None = None
 
 
+class SeasonInfo(BaseModel):
+    season: int
+    name: str = ""
+    alt_names: list[str] = Field(default_factory=list)
+    episode_count: int = 0
+    air_date: str | None = None
+
+
 class SearchCandidate(BaseModel):
     source: Literal["tmdb", "bangumi"]
     source_id: str
@@ -35,6 +43,7 @@ class MediaMetadata(BaseModel):
     overview: str | None = None
     poster_url: str | None = None
     seasons: list[int] = Field(default_factory=list)
+    season_infos: list[SeasonInfo] = Field(default_factory=list)
     episodes: dict[str, EpisodeInfo] = Field(default_factory=dict)
 
     def get_episode(self, season: int, episode: int) -> EpisodeInfo | None:
