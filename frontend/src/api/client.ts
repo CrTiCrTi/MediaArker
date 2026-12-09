@@ -142,6 +142,7 @@ export interface SubtitleBinding {
   language: 'zh-Hans' | 'zh-Hant' | 'unknown'
   language_source: 'filename' | 'content' | 'none'
   qualifier: string
+  track_title?: string
   ext: string
   size: number
   keep: boolean

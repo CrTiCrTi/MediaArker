@@ -17,7 +17,13 @@ from app.core.subtitle.detector import DetectedLang, SubtitleInspection, inspect
 # Strip common trailing language tags from subtitle stem when comparing with video stem
 LANG_SUFFIX_STRIP_RE = re.compile(
     r"(?i)(?:\.(?:zh[-_]?hans|zh[-_]?hant|zh[-_]?cn|zh[-_]?tw|zh[-_]?hk|chs|cht|sc|tc|gb|big5|"
-    r"jpn|jap|jp|eng|en|default|forced|sdh|简体?|繁体?|繁體?|简中|繁中|简日|繁日|chsjpn|chtjpn))+$"
+    r"jpn|jap|jp|eng|en|default|forced|sdh|简体?|繁体?|繁體?|简中|繁中|简日|繁日|chsjpn|chtjpn|scjp|tcjp))+$"
+)
+
+LANG_OR_FLAG_TOKEN_RE = re.compile(
+    r"(?i)^(?:zh[-_]?hans|zh[-_]?hant|zh[-_]?cn|zh[-_]?tw|zh[-_]?hk|chs|cht|sc|tc|gb|big5|"
+    r"jpn|jap|jp|eng|en|default|forced|sdh|简体?|繁体?|繁體?|简中|繁中|简日|繁日|简英|繁英|"
+    r"chsjpn|chtjpn|scjp|tcjp|双语|雙語|simp|trad)$"
 )
 
 
@@ -34,6 +40,7 @@ class SubtitleBinding(BaseModel):
     language: DetectedLang = "unknown"
     language_source: Literal["filename", "content", "none"] = "none"
     qualifier: str = ""
+    track_title: str = ""
     ext: str = ""
     size: int = 0
     keep: bool = True
@@ -46,6 +53,26 @@ def strip_subtitle_lang_tags(stem: str) -> str:
     return LANG_SUFFIX_STRIP_RE.sub("", stem).strip()
 
 
+def _extract_track_title_from_stem_tail(video_stem: str, sub_name: str) -> str:
+    """
+    Extract custom track/subgroup title tokens placed between video_stem and language/ext.
+    e.g. 'Movie.Airota.zh-hans.ass' with video_stem='Movie' -> 'Airota'
+         'Movie.UHA-WINGS.zh-hans.ass' -> 'UHA-WINGS'
+         'Demo 01.scjp.ass' -> '' (pure language/bilingual tag)
+    """
+    sub_stem = Path(sub_name).stem
+    if not sub_stem.lower().startswith(video_stem.lower() + "."):
+        return ""
+    tail = sub_stem[len(video_stem) + 1 :]
+    tokens = [t.strip() for t in tail.split(".") if t.strip()]
+    custom = [t for t in tokens if not LANG_OR_FLAG_TOKEN_RE.match(t)]
+    if not custom:
+        return ""
+    # Clean filesystem-unsafe characters from custom track title
+    cleaned = re.sub(r'[<>:"/\\|?*]+', "", ".".join(custom)).strip(" .")
+    return cleaned
+
+
 def compute_jellyfin_subtitle_suffix(
     language: DetectedLang,
     ext: str,
@@ -53,9 +80,12 @@ def compute_jellyfin_subtitle_suffix(
     *,
     add_default: bool | None = None,
     disambig_tag: str = "",
+    track_title: str = "",
 ) -> str:
-    """Build Jellyfin-compliant BCP 47 subtitle suffix (e.g. .zh-Hans.default.ass)."""
+    """Build Jellyfin-compliant BCP 47 subtitle suffix (e.g. .Airota.zh-Hans.default.ass)."""
     parts: list[str] = []
+    if track_title:
+        parts.append(track_title.strip("."))
     if language == "zh-Hans":
         parts.append(config.simplified_suffix.lstrip("."))
     elif language == "zh-Hant":
@@ -85,7 +115,8 @@ def assign_disambiguated_suffixes(
 ) -> list[tuple[SubtitleBinding, str, bool]]:
     """
     Assign Jellyfin suffixes for all subtitles bound to a single video, preventing
-    same-language collisions via qualifier (e.g. .jpn) or numeric index (.2, .3).
+    same-language collisions via subgroup track title (e.g. .Airota.zh-Hans.ass),
+    qualifier (e.g. .jpn), or numeric index (.2, .3).
     Returns list of (binding, suffix, had_collision_disambiguation).
     """
     kept = [
@@ -99,12 +130,25 @@ def assign_disambiguated_suffixes(
         )
     ]
 
+    # Count how many kept subtitles share each (language, ext) group so we only
+    # inject track_title (e.g. .Airota / .UHA-WINGS) when multiple tracks share a language.
+    group_counts: dict[tuple[str, str], int] = {}
+    for b in kept:
+        gk = (b.language, b.ext.lower())
+        group_counts[gk] = group_counts.get(gk, 0) + 1
+
     results: list[tuple[SubtitleBinding, str, bool]] = []
     used_lower: set[str] = set()
 
     for b in kept:
+        gk = (b.language, b.ext.lower())
+        use_title = b.track_title if group_counts.get(gk, 0) > 1 and b.track_title else ""
         base_suffix = compute_jellyfin_subtitle_suffix(
-            b.language, b.ext, config, add_default=b.add_default
+            b.language,
+            b.ext,
+            config,
+            add_default=b.add_default,
+            track_title=use_title,
         )
         if base_suffix.lower() not in used_lower:
             used_lower.add(base_suffix.lower())
@@ -120,6 +164,7 @@ def assign_disambiguated_suffixes(
                 config,
                 add_default=False,
                 disambig_tag=b.qualifier,
+                track_title=use_title,
             )
             if cand.lower() not in used_lower:
                 disambiguated = cand
@@ -133,6 +178,7 @@ def assign_disambiguated_suffixes(
                     config,
                     add_default=False,
                     disambig_tag=str(idx),
+                    track_title=use_title,
                 )
                 if cand.lower() not in used_lower:
                     disambiguated = cand
@@ -156,6 +202,7 @@ def _build_binding_from_inspection(
     config: SubtitleConfig,
     parsed_season: int | None = None,
     parsed_episode: int | None = None,
+    track_title: str = "",
 ) -> SubtitleBinding:
     keep = True
     if insp.language != "unknown" and config.keep_languages:
@@ -173,6 +220,7 @@ def _build_binding_from_inspection(
         language=insp.language,
         language_source=insp.language_source,
         qualifier=insp.qualifier,
+        track_title=track_title,
         ext=insp.ext,
         size=size,
         keep=keep,
@@ -253,6 +301,15 @@ def match_same_dir_subtitles(
             method = "episode"
             conf = 0.8
 
+        track_title = ""
+        if matched_video is not None and method == "stem":
+            track_title = _extract_track_title_from_stem_tail(
+                Path(matched_video.name).stem,
+                sub.name,
+            )
+        elif parsed_sub.subgroup:
+            track_title = parsed_sub.subgroup
+
         bindings.append(
             _build_binding_from_inspection(
                 insp,
@@ -264,6 +321,7 @@ def match_same_dir_subtitles(
                 config=config,
                 parsed_season=parsed_sub.season,
                 parsed_episode=parsed_sub.episode,
+                track_title=track_title,
             )
         )
 
@@ -344,6 +402,7 @@ def import_external_subtitles(
                 config=config,
                 parsed_season=parsed_sub.season,
                 parsed_episode=parsed_sub.episode,
+                track_title=parsed_sub.subgroup or "",
             )
         )
 

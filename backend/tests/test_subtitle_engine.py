@@ -285,3 +285,48 @@ def test_subtitle_import_and_upload_api_endpoints(tmp_path: Path):
             )
         assert r2.status_code == 200
         assert len(r2.json()["bindings"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_multi_subgroup_subtitles_preserve_jellyfin_track_title(tmp_path: Path):
+    """Multiple same-language subtitles from different subgroups should preserve .Airota.zh-Hans.ass & .UHA-WINGS.zh-Hans.ass."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    movie_dir = tmp_path / "KonoSuba Movie"
+    movie_dir.mkdir()
+    stem = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! Movie [Ma10p_1080p][x265_flac]"
+    (movie_dir / f"{stem}.mkv").write_bytes(b"movie")
+    (movie_dir / f"{stem}.Airota.zh-hans.ass").write_text(SC_ASS, encoding="utf-8")
+    (movie_dir / f"{stem}.UHA-WINGS.zh-hans.ass").write_text(SC_ASS, encoding="utf-8")
+
+    cfg = AppConfig()
+    cfg.subtitle.add_default_to_simplified = False
+    scan = scan_directory(movie_dir)
+    parsed = [parse_media_filename(v.path, root_dir=movie_dir, sibling_video_count=1) for v in scan.main_videos]
+    bindings = match_same_dir_subtitles(scan.main_videos, parsed, scan.subtitles, cfg.subtitle)
+    assert sorted(b.track_title for b in bindings) == ["Airota", "UHA-WINGS"]
+
+    meta = MediaMetadata(
+        source="tmdb",
+        source_id="532067",
+        media_type="movie",
+        title="为美好的世界献上祝福！红传说",
+        year=2019,
+    )
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        subtitle_bindings=bindings,
+        rename_root_folder=True,
+    )
+    assert plan.can_execute is True
+    assert not [i for i in plan.issues if i.code == "SUBTITLE_DISAMBIGUATED"]
+
+    res = await execute_rename_plan(plan, db)
+    assert res.status == "completed"
+    renamed = tmp_path / "为美好的世界献上祝福！红传说 (2019)"
+    assert (renamed / "为美好的世界献上祝福！红传说 (2019).Airota.zh-Hans.ass").exists()
+    assert (renamed / "为美好的世界献上祝福！红传说 (2019).UHA-WINGS.zh-Hans.ass").exists()
