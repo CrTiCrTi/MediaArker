@@ -28,6 +28,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const scanResult = ref<ScanResult | null>(null)
   const parsedVideos = ref<ParsedMediaItem[]>([])
   const subtitleBindings = ref<SubtitleBinding[]>([])
+  const searchQueries = ref<string[]>([])
   const candidates = ref<SearchCandidate[]>([])
   const metadata = ref<MediaMetadata | null>(null)
 
@@ -52,6 +53,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       scanResult.value = res.scan
       parsedVideos.value = res.parsed_videos
       subtitleBindings.value = res.subtitle_bindings
+      searchQueries.value = res.search_queries ?? []
       candidates.value = res.candidates
       seasonOverride.value = null
       episodeOffset.value = 0
@@ -218,6 +220,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     scanResult,
     parsedVideos,
     subtitleBindings,
+    searchQueries,
     candidates,
     metadata,
     seasonOverride,

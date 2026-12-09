@@ -991,6 +991,7 @@ function actionLabel(act: string): string {
       :open="showMetaSearch"
       :initial-query="ws.metadata?.title"
       :initial-media-type="ws.metadata?.media_type"
+      :suggested-queries="ws.searchQueries"
       @close="showMetaSearch = false"
       @pick-candidate="async (c) => { await ws.selectCandidate(c); showMetaSearch = false }"
       @pick-detail="(m) => { ws.metadata = m; showMetaSearch = false }"

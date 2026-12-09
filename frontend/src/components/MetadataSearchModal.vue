@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { Hash, Search, X } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { onClickOutside } from '@vueuse/core'
+import { ChevronDown, Hash, Search, X } from 'lucide-vue-next'
 import { api, type MediaMetadata, type SearchCandidate } from '../api/client'
 import { useSettingsStore } from '../stores/settings'
 
@@ -10,6 +11,7 @@ const props = defineProps<{
   open: boolean
   initialQuery?: string
   initialMediaType?: 'tv' | 'movie'
+  suggestedQueries?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -25,22 +27,55 @@ const mediaType = ref<'tv' | 'movie'>('tv')
 const loading = ref(false)
 const error = ref<string | null>(null)
 const results = ref<SearchCandidate[]>([])
+const showDropdown = ref(false)
+const comboboxRef = ref<HTMLElement | null>(null)
+
+onClickOutside(comboboxRef, () => {
+  showDropdown.value = false
+})
+
+const allSuggestions = computed(() => {
+  const list: string[] = []
+  const seen = new Set<string>()
+  const push = (val?: string) => {
+    const trimmed = (val || '').trim()
+    if (!trimmed) return
+    const key = trimmed.toLowerCase()
+    if (!seen.has(key)) {
+      seen.add(key)
+      list.push(trimmed)
+    }
+  }
+  for (const q of props.suggestedQueries || []) {
+    push(q)
+  }
+  push(props.initialQuery)
+  return list
+})
 
 watch(
   () => props.open,
   (val) => {
     if (val) {
-      query.value = props.initialQuery || ''
+      query.value = props.initialQuery || (props.suggestedQueries?.[0] ?? '')
       mediaType.value = props.initialMediaType || 'tv'
       // Default to Bangumi if TMDB API Key is not configured yet
       source.value = settingsStore.config?.metadata.tmdb_api_key ? 'tmdb' : 'bangumi'
       results.value = []
       error.value = null
+      showDropdown.value = false
     }
   },
 )
 
+function selectSuggestion(q: string) {
+  query.value = q
+  showDropdown.value = false
+  doSearch()
+}
+
 async function doSearch() {
+  showDropdown.value = false
   if (!query.value.trim()) return
   loading.value = true
   error.value = null
@@ -87,7 +122,7 @@ async function lockById() {
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
   >
     <div
-      class="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+      class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
     >
       <div class="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
         <h3 class="text-base font-semibold">元数据搜索 / ID 精准锁定</h3>
@@ -136,14 +171,68 @@ async function lockById() {
         </div>
 
         <div class="flex gap-2">
-          <div class="relative flex-1">
+          <div ref="comboboxRef" class="relative flex-1">
             <Search class="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <input
               v-model="query"
-              placeholder="输入番剧/电影中文名、日文原名或英文名..."
-              class="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+              placeholder="输入番剧/电影中文名、日文原名或英文名，或点右侧下拉选候选词..."
+              class="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-14 text-sm focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+              @focus="showDropdown = allSuggestions.length > 0"
               @keyup.enter="doSearch"
+              @keyup.esc="showDropdown = false"
             />
+            <div class="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+              <button
+                v-if="query"
+                type="button"
+                title="清空输入"
+                class="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                @click="query = ''"
+              >
+                <X class="h-3.5 w-3.5" />
+              </button>
+              <button
+                v-if="allSuggestions.length"
+                type="button"
+                title="选择扫描提取的候选关键词"
+                class="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                @click="showDropdown = !showDropdown"
+              >
+                <ChevronDown
+                  class="h-4 w-4 transition-transform"
+                  :class="showDropdown ? 'rotate-180' : ''"
+                />
+              </button>
+            </div>
+
+            <div
+              v-if="showDropdown && allSuggestions.length"
+              class="absolute left-0 right-0 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-800"
+            >
+              <div class="px-3 py-1 text-[11px] font-medium text-slate-400">
+                候选搜索关键词（点击即搜，也可直接手动输入）
+              </div>
+              <button
+                v-for="item in allSuggestions"
+                :key="item"
+                type="button"
+                class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-sm transition hover:bg-indigo-50 hover:text-indigo-700 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300"
+                :class="
+                  item === query
+                    ? 'bg-indigo-50/70 font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'
+                    : 'text-slate-700 dark:text-slate-200'
+                "
+                @mousedown.prevent="selectSuggestion(item)"
+              >
+                <span class="truncate">{{ item }}</span>
+                <span
+                  v-if="item === query"
+                  class="shrink-0 text-[10px] text-indigo-500"
+                >
+                  当前
+                </span>
+              </button>
+            </div>
           </div>
           <button
             :disabled="loading"

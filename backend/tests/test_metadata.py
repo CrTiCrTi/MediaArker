@@ -227,12 +227,16 @@ def test_scan_prefers_cjk_folder_title_over_english_rip_filename(tmp_path: Path)
         assert "TMDB API Key" in s_resp.json()["detail"]
 
         # Noisy BD release folder with short CJK nickname prefix must prefer clean file_title
-        release_dir = tmp_path / "素晴1 [VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [Ma10p_1080p]"
-        release_dir.mkdir()
+        parent_show = tmp_path / "为美好世界献上祝福[VCB-Studio] KonoSuba"
+        release_dir = parent_show / "素晴1 [VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [Ma10p_1080p]"
+        release_dir.mkdir(parents=True)
         (release_dir / "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [01][Ma10p_1080p][x265_flac_aac].mkv").write_bytes(b"ep1")
         r2 = client.post(
             "/api/v1/workspace/scan",
             json={"root_dir": str(release_dir), "auto_match_metadata": False},
         )
         assert r2.status_code == 200
-        assert r2.json()["inferred_title"] == "Kono Subarashii Sekai ni Shukufuku wo!"
+        data2 = r2.json()
+        assert data2["inferred_title"] == "Kono Subarashii Sekai ni Shukufuku wo!"
+        assert "Kono Subarashii Sekai ni Shukufuku wo!" in data2["search_queries"]
+        assert "为美好世界献上祝福" in data2["search_queries"]

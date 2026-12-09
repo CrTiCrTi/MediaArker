@@ -189,6 +189,7 @@ export interface ScanResponse {
   inferred_media_type: 'tv' | 'movie'
   inferred_title: string
   inferred_year: number | null
+  search_queries?: string[]
   candidates: SearchCandidate[]
 }
 

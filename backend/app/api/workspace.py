@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -93,13 +94,44 @@ async def scan_workspace(payload: ScanRequest, request: Request) -> ScanResponse
     years = [p.year for p in parsed if p.year is not None]
     inferred_year = Counter(years).most_common(1)[0][0] if years else None
 
+    # Build deduplicated candidate search queries for auto-search and UI dropdown
+    query_order: list[str] = []
+    seen_q: set[str] = set()
+
+    def _push_query(target_list: list[str], val: str) -> None:
+        cleaned = val.strip()
+        if not cleaned or len(cleaned) < 2:
+            return
+        key = cleaned.lower()
+        if key not in seen_q:
+            seen_q.add(key)
+            target_list.append(cleaned)
+
+    for q_cand in (inferred_title, file_title, folder_title):
+        _push_query(query_order, q_cand)
+
+    search_queries = list(query_order)
+    # Add extra helpful dropdown candidates: clean CJK prefixes & parent show folder if applicable
+    for raw_folder in (resolved.name, resolved.parent.name if resolved.parent else ""):
+        if not raw_folder or raw_folder.lower().lstrip("_") in {
+            "anime", "amine", "tv", "shows", "movies", "movie", "media", "video", "videos", "downloads", "download",
+        }:
+            continue
+        cleaned_f = _clean_title_from_folder(raw_folder)
+        _push_query(search_queries, cleaned_f)
+        # Extract leading CJK title before '[' e.g. '为美好世界献上祝福[VCB-Studio] KonoSuba' -> '为美好世界献上祝福'
+        cjk_head_m = re.match(r"^\s*([\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff][\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff0-9\s\-·：:！!？?]{1,40}?)(?:\s*[\[\(【])", raw_folder)
+        if cjk_head_m:
+            cjk_head = re.sub(r"[1-9]\s*$", "", cjk_head_m.group(1).strip()).strip(" ._-")
+            _push_query(search_queries, cjk_head)
+
+    for alt_title, _ in Counter(titles).most_common(4):
+        _push_query(search_queries, alt_title)
+    search_queries = search_queries[:8]
+
     candidates: list[SearchCandidate] = []
-    if payload.auto_match_metadata and inferred_title:
+    if payload.auto_match_metadata and query_order:
         resolver = _build_resolver(request)
-        query_order = [inferred_title]
-        for alt in (file_title, folder_title):
-            if alt and alt not in query_order:
-                query_order.append(alt)
 
         # Try higher-priority source (e.g. TMDB) across all candidate queries
         # before falling back to lower-priority sources (e.g. Bangumi)
@@ -131,6 +163,7 @@ async def scan_workspace(payload: ScanRequest, request: Request) -> ScanResponse
         inferred_media_type=inferred_type,
         inferred_title=inferred_title,
         inferred_year=inferred_year,
+        search_queries=search_queries,
         candidates=candidates,
     )
 

@@ -46,6 +46,7 @@ class ScanResponse(BaseModel):
     inferred_media_type: Literal["tv", "movie"]
     inferred_title: str
     inferred_year: int | None = None
+    search_queries: list[str] = Field(default_factory=list)
     candidates: list[SearchCandidate] = Field(default_factory=list)
 
 
