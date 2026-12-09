@@ -651,7 +651,6 @@ def build_rename_plan(
             dst_inside_src = src_dir_resolved in dst_dir_resolved.parents
             needs_file_expand = (
                 is_transfer_mode
-                or merged_existing_show
                 or safe_exists(dst_dir)
                 or dst_inside_src
             )
@@ -683,7 +682,8 @@ def build_rename_plan(
                     )
                 )
         elif root_changed:
-            if is_transfer_mode or merged_existing_show:
+            dst_dir = target_root / pdir.rel_path
+            if is_transfer_mode or safe_exists(dst_dir):
                 for src_f, dst_f, rel_f, fsize in expand_protected_dir_files(pdir, target_root):
                     operations.append(
                         PlanOperation(
@@ -697,7 +697,6 @@ def build_rename_plan(
                         )
                     )
             else:
-                dst_dir = target_root / pdir.rel_path
                 operations.append(
                     PlanOperation(
                         item_type="dir",
