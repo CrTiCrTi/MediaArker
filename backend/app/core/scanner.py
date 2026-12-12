@@ -15,7 +15,7 @@ VIDEO_EXTENSIONS: frozenset[str] = frozenset(
 )
 
 SUBTITLE_EXTENSIONS: frozenset[str] = frozenset(
-    {".ass", ".ssa", ".srt", ".sup", ".vtt", ".sub", ".idx"}
+    {".ass", ".ssa", ".srt", ".sup", ".vtt", ".sub", ".idx", ".mks"}
 )
 
 AUDIO_SIDECAR_EXTENSIONS: frozenset[str] = frozenset(

@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from app.core.path_utils import safe_exists, safe_mkdir, to_display_path, to_os_path
 from app.core.subtitle.zh_dict import SIMPLIFIED_UNIQUE_CHARS, TRADITIONAL_UNIQUE_CHARS
 
-BINARY_SUBTITLE_EXTENSIONS: frozenset[str] = frozenset({".sup", ".sub", ".idx"})
+BINARY_SUBTITLE_EXTENSIONS: frozenset[str] = frozenset({".sup", ".sub", ".idx", ".mks"})
 TEXT_SUBTITLE_EXTENSIONS: frozenset[str] = frozenset({".ass", ".ssa", ".srt", ".vtt"})
 
 # Word-boundary regexes (prevent false positives like "disc", "school", "scan")

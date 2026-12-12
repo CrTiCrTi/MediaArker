@@ -330,3 +330,54 @@ async def test_multi_subgroup_subtitles_preserve_jellyfin_track_title(tmp_path: 
     renamed = tmp_path / "为美好的世界献上祝福！红传说 (2019)"
     assert (renamed / "为美好的世界献上祝福！红传说 (2019).Airota.zh-Hans.ass").exists()
     assert (renamed / "为美好的世界献上祝福！红传说 (2019).UHA-WINGS.zh-Hans.ass").exists()
+
+
+@pytest.mark.asyncio
+async def test_binary_mks_subtitle_paired_renamed_without_transcode_and_undo(tmp_path: Path):
+    """Matroska .mks subtitle packs must be recognized as binary subtitles (never transcoded), stem-aligned, and undone cleanly."""
+    db = Database(tmp_path / "test.db")
+    await db.init()
+
+    show_dir = tmp_path / "想要成为影之实力者 第一季[VCB-Studio] Kage no Jitsuryokusha ni Naritakute! [Ma10p_1080p]"
+    show_dir.mkdir()
+    stem = "[VCB-Studio] Kage no Jitsuryokusha ni Naritakute! [01][Ma10p_1080p][x265_flac]"
+    (show_dir / f"{stem}.mkv").write_bytes(b"video-01")
+    mks_payload = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01BINARY_MATROSKA_SUBTITLE_PACK"
+    mks_file = show_dir / f"{stem}.mks"
+    mks_file.write_bytes(mks_payload)
+
+    scan = scan_directory(show_dir)
+    assert len(scan.attachments) == 0
+    assert [s.name for s in scan.subtitles] == [f"{stem}.mks"]
+
+    parsed = [parse_media_filename(v.path, root_dir=show_dir, sibling_video_count=2) for v in scan.main_videos]
+    cfg = AppConfig()
+    bindings = match_same_dir_subtitles(scan.main_videos, parsed, scan.subtitles, cfg.subtitle)
+    assert len(bindings) == 1
+    assert bindings[0].is_binary is True
+    assert bindings[0].needs_transcode is False
+    assert bindings[0].language == "unknown"
+    assert bindings[0].video_path is not None
+
+    meta = MediaMetadata(source="tmdb", source_id="125949", media_type="tv", title="想要成为影之实力者！", year=2022)
+    plan = build_rename_plan(
+        scan_result=scan,
+        parsed_videos=parsed,
+        metadata=meta,
+        config=cfg,
+        subtitle_bindings=bindings,
+        rename_root_folder=True,
+    )
+    assert plan.can_execute is True
+
+    res = await execute_rename_plan(plan, db)
+    assert res.status == "completed"
+
+    renamed_mks = tmp_path / "想要成为影之实力者！ (2022)" / "Season 1" / "[VCB-Studio] 想要成为影之实力者！ S01E01.mks"
+    assert renamed_mks.exists()
+    assert renamed_mks.read_bytes() == mks_payload
+
+    undo_res = await execute_undo(res.batch_id, db)
+    assert undo_res.status == "undone"
+    assert mks_file.exists()
+    assert mks_file.read_bytes() == mks_payload
