@@ -4,12 +4,10 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  FolderInput,
   FolderOpen,
   HardDrive,
   Play,
   RefreshCw,
-  ShieldCheck,
   XCircle,
 } from 'lucide-vue-next'
 import { api, formatBytes, type ExecutionPlan } from '../api/client'
@@ -22,6 +20,7 @@ const emit = defineEmits<{ navigate: [tab: 'workspace' | 'archive' | 'jobs' | 'h
 const settingsStore = useSettingsStore()
 const jobsStore = useJobsStore()
 
+const step = ref<1 | 2>(1)
 const sourceDir = ref('')
 const targetBaseDir = ref('')
 const mergeExisting = ref(true)
@@ -65,6 +64,7 @@ function onDirSelected(path: string) {
   else if (browseMode.value === 'target') targetBaseDir.value = path
   browseMode.value = null
   plan.value = null
+  step.value = 1
 }
 
 async function runPreview() {
@@ -81,6 +81,7 @@ async function runPreview() {
       target_base_dir: targetBaseDir.value.trim(),
       merge_existing: mergeExisting.value,
     })
+    step.value = 2
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
     plan.value = null
@@ -119,20 +120,29 @@ function itemTypeLabel(t: string) {
 
 <template>
   <div class="space-y-6">
-    <!-- Header -->
-    <div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <div class="space-y-1">
-        <h1 class="flex items-center gap-2 text-lg font-bold">
-          <FolderInput class="h-5 w-5 text-emerald-500" />
-          归档搬运（已整理目录 → HDD / 目标盘）
-        </h1>
-        <p class="text-xs text-slate-500 dark:text-slate-400">
-          跳过刮削与重命名，按原目录结构直接跨盘流式安全移动：先写临时文件 → {{ verifyModeLabel }} → 落盘后删源 → 自动清理空目录并刷新 Jellyfin。
-        </p>
+    <!-- Unified Step Progress Header (matches WorkspaceView) -->
+    <div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          v-for="s in [
+            { num: 1, label: '1. 选择源与目标' },
+            { num: 2, label: '2. Dry Run 预览' },
+          ]"
+          :key="s.num"
+          :disabled="s.num === 2 && !plan"
+          class="rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:opacity-40"
+          :class="
+            step === s.num
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+          "
+          @click="step = s.num as 1 | 2"
+        >
+          {{ s.label }}
+        </button>
       </div>
-      <div class="flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-        <ShieldCheck class="h-4 w-4" />
-        不覆盖已有文件 · 支持随时取消与 Undo
+      <div class="text-xs text-slate-500">
+        免刮削纯搬运 · {{ verifyModeLabel }} · 不覆盖已有文件 · 支持随时取消与 Undo
       </div>
     </div>
 
@@ -152,109 +162,117 @@ function itemTypeLabel(t: string) {
       <span>{{ notice }}</span>
     </div>
 
-    <!-- Source & Target Selector -->
-    <div class="grid gap-6 lg:grid-cols-2">
-      <!-- Source -->
-      <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <h2 class="flex items-center gap-2 text-sm font-semibold">
-          <FolderOpen class="h-4 w-4 text-indigo-500" />
-          1. 选择已整理好的源目录
-        </h2>
-        <div v-if="sourcePresets.length" class="flex flex-wrap gap-1.5">
-          <button
-            v-for="p in sourcePresets"
-            :key="p.name + p.path"
-            class="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-300"
-            @click="sourceDir = p.path; plan = null"
-          >
-            {{ p.name }}
-          </button>
+    <!-- STEP 1: Source & Target Selector -->
+    <div v-if="step === 1" class="space-y-4">
+      <div class="grid gap-4 lg:grid-cols-2">
+        <!-- Source -->
+        <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <h2 class="flex items-center gap-2 text-sm font-semibold">
+            <FolderOpen class="h-4 w-4 text-indigo-500" />
+            选择已整理好的源目录
+          </h2>
+          <div v-if="sourcePresets.length" class="flex flex-wrap gap-1.5">
+            <button
+              v-for="p in sourcePresets"
+              :key="p.name + p.path"
+              class="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-300"
+              @click="sourceDir = p.path; plan = null"
+            >
+              {{ p.name }}
+            </button>
+          </div>
+          <div class="flex gap-2">
+            <input
+              v-model="sourceDir"
+              placeholder="例如 /ssd/为美好的世界献上祝福！ (2016)"
+              class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+              @input="plan = null"
+            />
+            <button
+              class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              @click="browseMode = 'source'"
+            >
+              浏览目录
+            </button>
+          </div>
+          <p class="text-[11px] text-slate-400">
+            提示：请选具体某部番剧/电影的文件夹（如「出包王女 (2008)」），它会连同该文件夹名一起搬到目标根目录下。
+          </p>
         </div>
-        <div class="flex gap-2">
-          <input
-            v-model="sourceDir"
-            placeholder="例如 /ssd/为美好的世界献上祝福！ (2016)"
-            class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
-            @input="plan = null"
-          />
-          <button
-            class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-            @click="browseMode = 'source'"
+
+        <!-- Target Base -->
+        <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <h2 class="flex items-center gap-2 text-sm font-semibold">
+            <HardDrive class="h-4 w-4 text-indigo-500" />
+            选择目标归档根目录（HDD / 媒体库根目录）
+          </h2>
+          <div v-if="targetPresets.length" class="flex flex-wrap gap-1.5">
+            <button
+              v-for="p in targetPresets"
+              :key="p.name + p.path"
+              class="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-300"
+              @click="targetBaseDir = p.path; plan = null"
+            >
+              {{ p.name }}
+            </button>
+          </div>
+          <div class="flex gap-2">
+            <input
+              v-model="targetBaseDir"
+              placeholder="例如 /hdd/Anime 或 Z:\Media\Anime"
+              class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+              @input="plan = null"
+            />
+            <button
+              class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              @click="browseMode = 'target'"
+            >
+              浏览目录
+            </button>
+          </div>
+          <div
+            v-if="expectedTargetPreview"
+            class="rounded-lg bg-slate-50 px-3 py-1.5 text-xs font-mono text-slate-600 break-all dark:bg-slate-800/70 dark:text-slate-300"
           >
-            浏览目录
-          </button>
+            落盘目标：{{ expectedTargetPreview }}
+          </div>
+          <p v-else class="text-[11px] text-slate-400">
+            跨盘采用流式写入临时文件 → 校验通过落盘 → 删源并自动清理空源目录与通知 Jellyfin 刷新。
+          </p>
         </div>
-        <p class="text-[11px] text-slate-400">
-          提示：请选具体某部番剧/电影的文件夹（如 `出包王女 (2008)`），它会连同该文件夹名一起搬到目标根目录下。
-        </p>
       </div>
 
-      <!-- Target Base -->
-      <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <h2 class="flex items-center gap-2 text-sm font-semibold">
-          <HardDrive class="h-4 w-4 text-emerald-500" />
-          2. 选择目标归档根目录（HDD / 媒体库根目录）
-        </h2>
-        <div v-if="targetPresets.length" class="flex flex-wrap gap-1.5">
-          <button
-            v-for="p in targetPresets"
-            :key="p.name + p.path"
-            class="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
-            @click="targetBaseDir = p.path; plan = null"
-          >
-            {{ p.name }}
-          </button>
-        </div>
-        <div class="flex gap-2">
+      <!-- Unified Bottom Action Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <label class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
           <input
-            v-model="targetBaseDir"
-            placeholder="例如 /hdd/Anime 或 Z:\Media\Anime"
-            class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-mono focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
-            @input="plan = null"
+            v-model="mergeExisting"
+            type="checkbox"
+            class="rounded text-indigo-600"
+            @change="plan = null"
           />
-          <button
-            class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-            @click="browseMode = 'target'"
-          >
-            浏览目录
-          </button>
-        </div>
-        <div v-if="expectedTargetPreview" class="rounded-lg bg-slate-50 px-3 py-1.5 text-xs font-mono text-slate-600 break-all dark:bg-slate-800/70 dark:text-slate-300">
-          落盘目标：{{ expectedTargetPreview }}
-        </div>
+          目标已存在同名番剧目录时允许安全合并（例如向已有第 1 季的目录合并第 2 季；同名文件绝不覆盖）
+        </label>
+
+        <button
+          :disabled="previewing || !sourceDir.trim() || !targetBaseDir.trim()"
+          class="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
+          @click="runPreview"
+        >
+          <RefreshCw v-if="previewing" class="h-4 w-4 animate-spin" />
+          <span>{{ previewing ? '正在检查文件与磁盘空间...' : '生成搬运预览 (Dry Run)' }}</span>
+          <ArrowRight v-if="!previewing" class="h-4 w-4" />
+        </button>
       </div>
     </div>
 
-    <!-- Action Bar -->
-    <div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <label class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-        <input
-          v-model="mergeExisting"
-          type="checkbox"
-          class="rounded text-emerald-600"
-          @change="plan = null"
-        />
-        目标已存在同名番剧目录时允许安全合并（例如向已有第 1 季的目录合并第 2 季；同名文件绝不覆盖）
-      </label>
-
-      <button
-        :disabled="previewing || !sourceDir.trim() || !targetBaseDir.trim()"
-        class="flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
-        @click="runPreview"
-      >
-        <RefreshCw v-if="previewing" class="h-4 w-4 animate-spin" />
-        <span>{{ previewing ? '正在检查文件与磁盘空间...' : '生成搬运预览 (Dry Run)' }}</span>
-        <ArrowRight v-if="!previewing" class="h-4 w-4" />
-      </button>
-    </div>
-
-    <!-- Dry Run Preview Result -->
-    <div v-if="plan" class="space-y-4">
+    <!-- STEP 2: Dry Run Preview Result -->
+    <div v-if="step === 2 && plan" class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div class="space-y-1">
           <div class="flex items-center gap-2">
             <h2 class="text-base font-bold">{{ plan.summary_title }}</h2>
-            <span class="rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+            <span class="rounded bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
               后台安全搬运
             </span>
             <span
@@ -275,20 +293,28 @@ function itemTypeLabel(t: string) {
           </p>
         </div>
 
-        <button
-          :disabled="!plan.can_execute || submitting"
-          class="flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-400"
-          @click="executeArchiveMove"
-        >
-          <Play class="h-4 w-4" />
-          {{
-            submitting
-              ? '正在提交...'
-              : plan.can_execute
-                ? '确认提交后台安全搬运'
-                : '存在冲突，禁止搬运'
-          }}
-        </button>
+        <div class="flex items-center gap-2">
+          <button
+            class="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+            @click="step = 1"
+          >
+            返回修改目录
+          </button>
+          <button
+            :disabled="!plan.can_execute || submitting"
+            class="flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-400"
+            @click="executeArchiveMove"
+          >
+            <Play class="h-4 w-4" />
+            {{
+              submitting
+                ? '正在提交...'
+                : plan.can_execute
+                  ? '确认提交后台安全搬运'
+                  : '存在冲突，禁止搬运'
+            }}
+          </button>
+        </div>
       </div>
 
       <div

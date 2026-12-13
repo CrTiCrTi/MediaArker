@@ -5,7 +5,6 @@ import {
   ArrowRight,
   CheckCircle2,
   ExternalLink,
-  FolderInput,
   FolderOpen,
   Play,
   RefreshCw,
@@ -385,17 +384,12 @@ function actionLabel(act: string): string {
     </div>
 
     <!-- STEP 1: Source Directory (In-place Rename Only) -->
-    <div v-if="ws.step === 1" class="grid gap-6 lg:grid-cols-3">
-      <div class="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2 dark:border-slate-800 dark:bg-slate-900">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="flex items-center gap-2 text-base font-semibold">
-            <FolderOpen class="h-5 w-5 text-indigo-500" />
-            选择待整理源目录（原地重命名）
-          </h2>
-          <span class="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-            先原地规范化并验货 · 随时可一键 Undo
-          </span>
-        </div>
+    <div v-if="ws.step === 1" class="space-y-4">
+      <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <h2 class="flex items-center gap-2 text-sm font-semibold">
+          <FolderOpen class="h-4 w-4 text-indigo-500" />
+          选择待整理源目录（原地重命名）
+        </h2>
 
         <div v-if="sourcePresets.length" class="flex flex-wrap gap-1.5">
           <button
@@ -422,49 +416,32 @@ function actionLabel(act: string): string {
             浏览目录
           </button>
         </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-4 pt-2">
-          <div class="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-400">
-            <label class="flex items-center gap-1.5">
-              <input v-model="ws.renameRootFolder" type="checkbox" class="rounded text-indigo-600" />
-              同时规范化番剧总目录名
-            </label>
-            <label class="flex items-center gap-1.5">
-              <input v-model="ws.keepInCurrentFolder" type="checkbox" class="rounded text-indigo-600" />
-              仅在原目录内改文件名（不建 Season 子目录）
-            </label>
-          </div>
-
-          <button
-            :disabled="ws.scanning || !ws.sourceDir.trim()"
-            class="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
-            @click="ws.runScan(true)"
-          >
-            <RefreshCw v-if="ws.scanning" class="h-4 w-4 animate-spin" />
-            <span>{{ ws.scanning ? '正在扫描与识别...' : '开始扫描并识别' }}</span>
-            <ArrowRight v-if="!ws.scanning" class="h-4 w-4" />
-          </button>
-        </div>
+        <p class="text-[11px] text-slate-400">
+          提示：原地规范化番剧目录名、Season 子目录、正片与外挂字幕/音轨命名；执行前强制 Dry Run 预览，支持随时一键 Undo。
+        </p>
       </div>
 
-      <!-- Shortcut Card to Dedicated Archive Move Entry -->
-      <div class="flex flex-col justify-between space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div class="space-y-2">
-          <h2 class="flex items-center gap-2 text-base font-semibold">
-            <FolderInput class="h-5 w-5 text-emerald-500" />
-            整理完了想搬去 HDD？
-          </h2>
-          <p class="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            已经原地重命名并检查无误的目录，可以直接进入「归档搬运」——跳过刮削和改名，按原结构跨盘流式校验搬家，自动合并多季、清理空源目录并通知 Jellyfin 刷新。
-          </p>
+      <!-- Unified Bottom Action Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div class="flex flex-wrap items-center gap-5 text-xs text-slate-600 dark:text-slate-300">
+          <label class="flex items-center gap-2">
+            <input v-model="ws.renameRootFolder" type="checkbox" class="rounded text-indigo-600" />
+            同时规范化番剧总目录名
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="ws.keepInCurrentFolder" type="checkbox" class="rounded text-indigo-600" />
+            仅在原目录内改文件名（不建 Season 子目录）
+          </label>
         </div>
+
         <button
-          class="flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-500 bg-emerald-50/70 px-4 py-2.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
-          @click="emit('navigate', 'archive')"
+          :disabled="ws.scanning || !ws.sourceDir.trim()"
+          class="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
+          @click="ws.runScan(true)"
         >
-          <FolderInput class="h-4 w-4" />
-          前往归档搬运
-          <ArrowRight class="h-4 w-4" />
+          <RefreshCw v-if="ws.scanning" class="h-4 w-4 animate-spin" />
+          <span>{{ ws.scanning ? '正在扫描与识别...' : '开始扫描并识别' }}</span>
+          <ArrowRight v-if="!ws.scanning" class="h-4 w-4" />
         </button>
       </div>
     </div>
