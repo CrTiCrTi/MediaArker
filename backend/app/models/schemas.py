@@ -90,6 +90,12 @@ class OvaAlignRequest(BaseModel):
     items: list[OvaAlignItemInput] = Field(default_factory=list)
 
 
+class ArchivePreviewRequest(BaseModel):
+    source_dir: str
+    target_base_dir: str
+    merge_existing: bool = True
+
+
 class ExecuteJobRequest(BaseModel):
     plan: ExecutionPlan
     async_mode: bool = False

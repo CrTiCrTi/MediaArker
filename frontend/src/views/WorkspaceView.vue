@@ -5,8 +5,8 @@ import {
   ArrowRight,
   CheckCircle2,
   ExternalLink,
+  FolderInput,
   FolderOpen,
-  Layers,
   Play,
   RefreshCw,
   Search,
@@ -23,13 +23,13 @@ import { useJobsStore } from '../stores/jobs'
 import { useSettingsStore } from '../stores/settings'
 import { useWorkspaceStore } from '../stores/workspace'
 
-const emit = defineEmits<{ navigate: [tab: 'workspace' | 'jobs' | 'history' | 'settings'] }>()
+const emit = defineEmits<{ navigate: [tab: 'workspace' | 'archive' | 'jobs' | 'history' | 'settings'] }>()
 
 const ws = useWorkspaceStore()
 const settingsStore = useSettingsStore()
 const jobsStore = useJobsStore()
 
-const browseMode = ref<'source' | 'target' | 'sub' | null>(null)
+const browseMode = ref<'source' | 'sub' | null>(null)
 const showMetaSearch = ref(false)
 const bulkSeasonInput = ref<number>(1)
 const extSubPath = ref('')
@@ -39,9 +39,6 @@ const execNotice = ref<string | null>(null)
 
 const sourcePresets = computed(
   () => settingsStore.config?.paths.presets.filter((p) => p.role === 'source') ?? [],
-)
-const targetPresets = computed(
-  () => settingsStore.config?.paths.presets.filter((p) => p.role === 'target') ?? [],
 )
 const profiles = computed(() => settingsStore.config?.renamer.profiles ?? {})
 const protectedDirs = computed(
@@ -214,7 +211,6 @@ const seasonCompleteness = computed<SeasonCompletenessReport[]>(() => {
 
 function onDirSelected(path: string) {
   if (browseMode.value === 'source') ws.sourceDir = path
-  else if (browseMode.value === 'target') ws.targetBaseDir = path
   else if (browseMode.value === 'sub') extSubPath.value = path
   browseMode.value = null
 }
@@ -349,7 +345,7 @@ function actionLabel(act: string): string {
       <div class="flex flex-wrap items-center gap-2">
         <button
           v-for="s in [
-            { num: 1, label: '1. 目录与模式' },
+            { num: 1, label: '1. 选择目录' },
             { num: 2, label: '2. 元数据与剧集' },
             { num: 3, label: '3. 字幕对齐' },
             { num: 4, label: '4. Dry Run 预览' },
@@ -388,13 +384,18 @@ function actionLabel(act: string): string {
       <span>{{ execNotice }}</span>
     </div>
 
-    <!-- STEP 1: Source Directory & Mode -->
-    <div v-if="ws.step === 1" class="grid gap-6 lg:grid-cols-2">
-      <div class="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <h2 class="flex items-center gap-2 text-base font-semibold">
-          <FolderOpen class="h-5 w-5 text-indigo-500" />
-          选择待整理源目录
-        </h2>
+    <!-- STEP 1: Source Directory (In-place Rename Only) -->
+    <div v-if="ws.step === 1" class="grid gap-6 lg:grid-cols-3">
+      <div class="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2 dark:border-slate-800 dark:bg-slate-900">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="flex items-center gap-2 text-base font-semibold">
+            <FolderOpen class="h-5 w-5 text-indigo-500" />
+            选择待整理源目录（原地重命名）
+          </h2>
+          <span class="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+            先原地规范化并验货 · 随时可一键 Undo
+          </span>
+        </div>
 
         <div v-if="sourcePresets.length" class="flex flex-wrap gap-1.5">
           <button
@@ -412,6 +413,7 @@ function actionLabel(act: string): string {
             v-model="ws.sourceDir"
             placeholder="输入本地/NAS 目录路径，例如 F:\Anime\86_BD 或 /ssd/Frieren"
             class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+            @keyup.enter="ws.runScan(true)"
           />
           <button
             class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
@@ -421,74 +423,18 @@ function actionLabel(act: string): string {
           </button>
         </div>
 
-        <div class="flex flex-wrap items-center gap-4 pt-2 text-xs text-slate-600 dark:text-slate-400">
-          <label class="flex items-center gap-1.5">
-            <input v-model="ws.renameRootFolder" type="checkbox" class="rounded text-indigo-600" />
-            同时规范化番剧总目录名
-          </label>
-          <label class="flex items-center gap-1.5">
-            <input v-model="ws.keepInCurrentFolder" type="checkbox" class="rounded text-indigo-600" />
-            仅在原目录内改文件名（不建 Season 子目录）
-          </label>
-        </div>
-      </div>
-
-      <div class="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <h2 class="flex items-center gap-2 text-base font-semibold">
-          <Layers class="h-5 w-5 text-indigo-500" />
-          选择操作模式与归档目标
-        </h2>
-
-        <div class="grid grid-cols-2 gap-2.5">
-          <button
-            v-for="m in [
-              { id: 'rename', title: '原地重命名', desc: '仅原地规范化目录与文件名' },
-              { id: 'safe_move', title: '安全移动归档', desc: '跨盘流式复制+校验后删源' },
-              { id: 'copy', title: '仅复制', desc: '保留源文件，复制至归档目录' },
-              { id: 'hardlink', title: '硬链接', desc: '同盘零空间占用（不改源）' },
-            ]"
-            :key="m.id"
-            class="rounded-xl border p-3 text-left transition"
-            :class="
-              ws.mode === m.id
-                ? 'border-indigo-500 bg-indigo-50/70 dark:border-indigo-500 dark:bg-indigo-950/40'
-                : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
-            "
-            @click="ws.mode = m.id as 'rename' | 'safe_move' | 'copy' | 'hardlink'"
-          >
-            <div class="text-sm font-semibold">{{ m.title }}</div>
-            <div class="mt-0.5 text-xs text-slate-500">{{ m.desc }}</div>
-          </button>
-        </div>
-
-        <div v-if="ws.mode !== 'rename'" class="space-y-2 pt-1">
-          <label class="text-xs font-medium text-slate-500">归档目标根目录</label>
-          <div v-if="targetPresets.length" class="flex flex-wrap gap-1.5">
-            <button
-              v-for="p in targetPresets"
-              :key="p.name + p.path"
-              class="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
-              @click="ws.targetBaseDir = p.path"
-            >
-              {{ p.name }}
-            </button>
+        <div class="flex flex-wrap items-center justify-between gap-4 pt-2">
+          <div class="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-400">
+            <label class="flex items-center gap-1.5">
+              <input v-model="ws.renameRootFolder" type="checkbox" class="rounded text-indigo-600" />
+              同时规范化番剧总目录名
+            </label>
+            <label class="flex items-center gap-1.5">
+              <input v-model="ws.keepInCurrentFolder" type="checkbox" class="rounded text-indigo-600" />
+              仅在原目录内改文件名（不建 Season 子目录）
+            </label>
           </div>
-          <div class="flex gap-2">
-            <input
-              v-model="ws.targetBaseDir"
-              placeholder="例如 /hdd/Anime 或 Z:\Media\Anime"
-              class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
-            />
-            <button
-              class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-              @click="browseMode = 'target'"
-            >
-              浏览
-            </button>
-          </div>
-        </div>
 
-        <div class="flex justify-end pt-2">
           <button
             :disabled="ws.scanning || !ws.sourceDir.trim()"
             class="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
@@ -499,6 +445,27 @@ function actionLabel(act: string): string {
             <ArrowRight v-if="!ws.scanning" class="h-4 w-4" />
           </button>
         </div>
+      </div>
+
+      <!-- Shortcut Card to Dedicated Archive Move Entry -->
+      <div class="flex flex-col justify-between space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div class="space-y-2">
+          <h2 class="flex items-center gap-2 text-base font-semibold">
+            <FolderInput class="h-5 w-5 text-emerald-500" />
+            整理完了想搬去 HDD？
+          </h2>
+          <p class="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            已经原地重命名并检查无误的目录，可以直接进入「归档搬运」——跳过刮削和改名，按原结构跨盘流式校验搬家，自动合并多季、清理空源目录并通知 Jellyfin 刷新。
+          </p>
+        </div>
+        <button
+          class="flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-500 bg-emerald-50/70 px-4 py-2.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+          @click="emit('navigate', 'archive')"
+        >
+          <FolderInput class="h-4 w-4" />
+          前往归档搬运
+          <ArrowRight class="h-4 w-4" />
+        </button>
       </div>
     </div>
 
@@ -1276,8 +1243,8 @@ function actionLabel(act: string): string {
 
     <DirBrowserModal
       :open="browseMode !== null"
-      :title="browseMode === 'source' ? '选择源目录' : browseMode === 'target' ? '选择归档目标目录' : '选择字幕目录'"
-      :initial-path="browseMode === 'source' ? ws.sourceDir : browseMode === 'target' ? ws.targetBaseDir : extSubPath"
+      :title="browseMode === 'source' ? '选择待整理源目录' : '选择字幕目录'"
+      :initial-path="browseMode === 'source' ? ws.sourceDir : extSubPath"
       @close="browseMode = null"
       @select="onDirSelected"
     />

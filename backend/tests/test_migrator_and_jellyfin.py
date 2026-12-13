@@ -379,3 +379,76 @@ def test_packaging_line_endings_and_spa_static_serving(tmp_path: Path):
 
         r_api_404 = client.get("/api/v1/nonexistent")
         assert r_api_404.status_code == 404
+
+
+def test_pure_archive_move_api_merge_conflict_and_undo(tmp_path: Path):
+    """Pure Archive Move moves an already-organized folder (e.g. SSD -> HDD), merges Season 2 safely, blocks collisions, and supports Undo."""
+    ssd = tmp_path / "ssd"
+    hdd = tmp_path / "hdd"
+    show_ssd = ssd / "出包王女 (2008)"
+    (show_ssd / "Season 2").mkdir(parents=True)
+    (show_ssd / "Extras" / "Season 2" / "SPs").mkdir(parents=True)
+    (show_ssd / "Season 2" / "[VCB-Studio] 出包王女 S02E01.mkv").write_bytes(b"s2e1-video")
+    (show_ssd / "Season 2" / "[VCB-Studio] 出包王女 S02E01.zh-Hans.ass").write_text("sub", encoding="utf-8")
+    (show_ssd / "Extras" / "Season 2" / "SPs" / "NCOP.mkv").write_bytes(b"ncop")
+
+    # Pre-existing Season 1 on HDD
+    show_hdd = hdd / "出包王女 (2008)"
+    (show_hdd / "Season 1").mkdir(parents=True)
+    (show_hdd / "Season 1" / "[VCB-Studio] 出包王女 S01E01.mkv").write_bytes(b"s1e1-video")
+
+    app = create_app(config_dir=tmp_path / "cfg")
+    with TestClient(app) as client:
+        # 1. Preview pure archive move into existing show folder on HDD
+        prev = client.post(
+            "/api/v1/archive/preview",
+            json={
+                "source_dir": str(show_ssd),
+                "target_base_dir": str(hdd),
+                "merge_existing": True,
+            },
+        )
+        assert prev.status_code == 200
+        plan = prev.json()
+        assert plan["mode"] == "safe_move"
+        assert plan["can_execute"] is True
+        assert plan["merged_existing_show"] is True
+        assert plan["total_files"] == 3
+
+        # 2. Execute move synchronously via /api/v1/jobs/execute
+        exec_resp = client.post(
+            "/api/v1/jobs/execute",
+            json={"plan": plan, "async_mode": False},
+        )
+        assert exec_resp.status_code == 200
+        batch_id = exec_resp.json()["batch_id"]
+        assert exec_resp.json()["status"] == "completed"
+
+        # Verify files moved cleanly to HDD and source emptied
+        assert (show_hdd / "Season 1" / "[VCB-Studio] 出包王女 S01E01.mkv").read_bytes() == b"s1e1-video"
+        assert (show_hdd / "Season 2" / "[VCB-Studio] 出包王女 S02E01.mkv").read_bytes() == b"s2e1-video"
+        assert (show_hdd / "Extras" / "Season 2" / "SPs" / "NCOP.mkv").read_bytes() == b"ncop"
+        assert not (show_ssd / "Season 2" / "[VCB-Studio] 出包王女 S02E01.mkv").exists()
+
+        # 3. Undo restores moved files back to SSD without touching HDD's Season 1
+        undo_resp = client.post(f"/api/v1/history/{batch_id}/undo")
+        assert undo_resp.status_code == 200
+        assert undo_resp.json()["status"] == "undone"
+        assert (show_ssd / "Season 2" / "[VCB-Studio] 出包王女 S02E01.mkv").read_bytes() == b"s2e1-video"
+        assert not (show_hdd / "Season 2" / "[VCB-Studio] 出包王女 S02E01.mkv").exists()
+        assert (show_hdd / "Season 1" / "[VCB-Studio] 出包王女 S01E01.mkv").read_bytes() == b"s1e1-video"
+
+        # 4. Collision detection: if Season 2 file already exists on HDD, preview blocks execution
+        (show_hdd / "Season 2").mkdir(parents=True, exist_ok=True)
+        (show_hdd / "Season 2" / "[VCB-Studio] 出包王女 S02E01.mkv").write_bytes(b"already-there")
+        prev_conflict = client.post(
+            "/api/v1/archive/preview",
+            json={
+                "source_dir": str(show_ssd),
+                "target_base_dir": str(hdd),
+                "merge_existing": True,
+            },
+        )
+        assert prev_conflict.status_code == 200
+        assert prev_conflict.json()["can_execute"] is False
+        assert any(i["code"] == "TARGET_EXISTS" for i in prev_conflict.json()["issues"])

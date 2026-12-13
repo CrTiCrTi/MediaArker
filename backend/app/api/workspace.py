@@ -10,6 +10,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 
 from app.core.metadata.base import MediaMetadata, SearchCandidate
 from app.core.metadata.resolver import MetadataResolver
+from app.core.migrator.archive import build_archive_move_plan
 from app.core.ova_matcher import OvaAlignResult, align_ova_episodes
 from app.core.parser import CJK_RE, _clean_title_from_folder, _infer_season_from_text, parse_media_filename
 from app.core.path_utils import assert_path_allowed
@@ -19,6 +20,7 @@ from app.core.scanner import scan_directory
 from app.core.subtitle.archive import ARCHIVE_EXTENSIONS, UnsafeArchiveError
 from app.core.subtitle.matcher import import_external_subtitles, match_same_dir_subtitles
 from app.models.schemas import (
+    ArchivePreviewRequest,
     OvaAlignRequest,
     PreviewRequest,
     ScanRequest,
@@ -382,6 +384,29 @@ async def align_workspace_ova(payload: OvaAlignRequest, request: Request) -> Ova
         root_dir_name=resolved.name,
         auto_detect_season=payload.auto_detect_season,
     )
+
+
+@router.post("/archive/preview", response_model=ExecutionPlan)
+async def preview_archive_move(
+    payload: ArchivePreviewRequest,
+    request: Request,
+) -> ExecutionPlan:
+    cfg = request.app.state.config_manager.get()
+    try:
+        src_resolved = assert_path_allowed(payload.source_dir)
+        dst_base_resolved = assert_path_allowed(payload.target_base_dir)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    try:
+        return build_archive_move_plan(
+            src_resolved,
+            dst_base_resolved,
+            cfg,
+            merge_existing_show_folder=payload.merge_existing,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/workspace/preview", response_model=ExecutionPlan)

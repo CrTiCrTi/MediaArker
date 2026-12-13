@@ -4,6 +4,7 @@ import { useDark, useStorage, useToggle } from '@vueuse/core'
 import {
   Activity,
   Film,
+  FolderInput,
   History,
   Moon,
   PanelLeftClose,
@@ -14,12 +15,13 @@ import {
 } from 'lucide-vue-next'
 import { useJobsStore } from './stores/jobs'
 import { useSettingsStore } from './stores/settings'
+import ArchiveView from './views/ArchiveView.vue'
 import HistoryView from './views/HistoryView.vue'
 import JobsView from './views/JobsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import WorkspaceView from './views/WorkspaceView.vue'
 
-type TabKey = 'workspace' | 'jobs' | 'history' | 'settings'
+type TabKey = 'workspace' | 'archive' | 'jobs' | 'history' | 'settings'
 
 const activeTab = ref<TabKey>('workspace')
 const sidebarCollapsed = useStorage('mediaarker-sidebar-collapsed', false)
@@ -36,6 +38,7 @@ onMounted(() => {
 
 const navItems: { key: TabKey; label: string; icon: typeof Wand2 }[] = [
   { key: 'workspace', label: '整理工作台', icon: Wand2 },
+  { key: 'archive', label: '归档搬运', icon: FolderInput },
   { key: 'jobs', label: '后台任务', icon: Activity },
   { key: 'history', label: '历史与回滚', icon: History },
   { key: 'settings', label: '系统设置', icon: Settings },
@@ -109,6 +112,7 @@ const navItems: { key: TabKey; label: string; icon: typeof Wand2 }[] = [
     <main class="min-w-0 flex-1 overflow-y-auto p-6">
       <div class="mx-auto max-w-7xl">
         <WorkspaceView v-if="activeTab === 'workspace'" @navigate="(t) => (activeTab = t)" />
+        <ArchiveView v-else-if="activeTab === 'archive'" @navigate="(t) => (activeTab = t)" />
         <JobsView v-else-if="activeTab === 'jobs'" />
         <HistoryView v-else-if="activeTab === 'history'" />
         <SettingsView v-else-if="activeTab === 'settings'" />

@@ -463,6 +463,16 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  previewArchiveMove: (payload: {
+    source_dir: string
+    target_base_dir: string
+    merge_existing?: boolean
+  }) =>
+    request<ExecutionPlan>('/api/v1/archive/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   previewWorkspace: (payload: {
     root_dir: string
     metadata: MediaMetadata
