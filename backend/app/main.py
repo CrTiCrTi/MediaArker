@@ -67,7 +67,7 @@ def create_app(
 
     app = FastAPI(
         title="MediaArker",
-        version="0.1.0",
+        version="0.1.1",
         description="Lightweight cross-platform media renamer and archiver",
         lifespan=lifespan,
     )
@@ -86,7 +86,7 @@ def create_app(
 
     @app.get("/api/v1/health", tags=["health"])
     async def health() -> dict[str, str]:
-        return {"status": "ok", "version": "0.1.0"}
+        return {"status": "ok", "version": "0.1.1"}
 
     app.include_router(settings_router)
     app.include_router(fs_router)

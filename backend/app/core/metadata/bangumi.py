@@ -15,7 +15,7 @@ from app.core.metadata.base import (
 )
 
 BANGUMI_API_BASE = "https://api.bgm.tv"
-BANGUMI_USER_AGENT = "MediaArker/0.1.0 (https://github.com/MediaArker)"
+BANGUMI_USER_AGENT = "MediaArker/0.1.1 (https://github.com/CrTiCrTi/MediaArker)"
 MAX_PREQUEL_DEPTH = 6
 
 
